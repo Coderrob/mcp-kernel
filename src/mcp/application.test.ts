@@ -1346,6 +1346,46 @@ describe('MCP application shutdown', () => {
     expect(events).toEqual(['handler finished', 'context disposed']);
   });
 
+  it('should finish a running handler before disposal when the client disconnects', async () => {
+    const events: unknown[] = [];
+    const started = Promise.withResolvers<undefined>();
+    const tool = defineTool<TestContext>()({
+      name: 'interrupted_work',
+      description: 'Clean up after a disconnect.',
+      inputSchema: z.object({}),
+      async handler({ request }) {
+        const aborted = new Promise<void>((resolve) => {
+          request.signal.addEventListener('abort', () => {
+            resolve();
+          });
+        });
+        started.resolve(undefined);
+        await aborted;
+        await Promise.resolve();
+        events.push(request.signal.reason);
+        return textResult('done');
+      },
+    });
+    const app = createMcpServer<TestContext>({
+      identity: { name: 'interrupted', version: '1.0.0' },
+      plugins: [definePlugin({ name: 'interrupted', version: '1.0.0', features: [tool] })],
+      createContext: () => ({ prefix: '' }),
+      disposeContext: (): void => {
+        events.push('context disposed');
+      },
+    });
+    const { client } = await connectTestClient(app);
+    const call = client.callTool({ name: tool.name, arguments: {} });
+    const rejected = expect(call).rejects.toThrow('Connection closed');
+    await started.promise;
+    await client.close();
+    await rejected;
+    await vi.waitFor(() => {
+      expect(app.state).toBe(McpApplicationState.STOPPED);
+    });
+    expect(events).toEqual([expect.any(McpLifecycleError), 'context disposed']);
+  });
+
   it('should stop waiting for a stuck handler after the shutdown timeout', async () => {
     const warn = vi.fn();
     const tool = defineTool<TestContext>()({
@@ -1549,6 +1589,34 @@ describe('MCP identical reads', () => {
     expect(await Promise.all(calls)).toEqual([textResult('value'), textResult('value'), textResult('value')]);
     expect(handler).toHaveBeenCalledTimes(1);
     await connection.close();
+  });
+
+  it('should run the handler once for applications that share a policy store', async () => {
+    const value = Promise.withResolvers<CallToolResult>();
+    const handler = vi.fn(() => value.promise);
+    const tool = defineTool<TestContext>()({
+      name: 'shared_read',
+      description: 'Read a shared value.',
+      inputSchema: z.object({}),
+      annotations: { readOnlyHint: true },
+      policy: { cache: { ttlMs: 10_000 } },
+      handler,
+    });
+    const policyStore = createPolicyStore();
+    const apps = [1, 2].map(() =>
+      createMcpServer<TestContext>({
+        identity: { name: 'shared', version: '1.0.0' },
+        plugins: [definePlugin({ name: 'shared', version: '1.0.0', features: [tool] })],
+        createContext: () => ({ prefix: '' }),
+        policyStore,
+      })
+    );
+    const connections = await Promise.all(apps.map((app) => connectTestClient(app)));
+    const calls = apps.map((app) => app.invokeTool(findTool(app, tool.name), {}, createRequestExtra()));
+    value.resolve(textResult('value'));
+    expect(await Promise.all(calls)).toEqual([textResult('value'), textResult('value')]);
+    expect(handler).toHaveBeenCalledTimes(1);
+    await Promise.all(connections.map((connection) => connection.close()));
   });
 
   it('should run waiting reads after the first one fails', async () => {

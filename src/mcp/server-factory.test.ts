@@ -22,12 +22,14 @@ import { McpApplicationState } from '../shared/constants/mcp-protocol.js';
 import type { IFactoryFixture } from '../types/mcp-testing.js';
 import type { McpApplication } from './application.js';
 import { createMcpServer } from './application.js';
-import { definePlugin, defineTool } from './definitions.js';
+import { definePlugin, definePrompt, defineTool } from './definitions.js';
+import { McpErrorCode } from './errors.js';
 import { createPolicyStore } from './policy-store.js';
 import { jsonResult, textResult } from './results.js';
 import { createServerFactory } from './server-factory.js';
 
 const EARLIER_REVISION = '2025-11-25';
+const READ_SCOPE = 'read';
 const MODERN_REVISION = '2026-07-28';
 const confirmationSchema = z.object({ confirm: z.boolean() });
 
@@ -61,11 +63,30 @@ function createFixture(): IFactoryFixture {
       });
     },
   });
+  const identify = defineTool()({
+    name: 'identify_caller',
+    description: 'Return the cached caller identity.',
+    inputSchema: z.object({}),
+    annotations: { readOnlyHint: true },
+    policy: { cache: { ttlMs: 10_000 }, requiredScopes: [READ_SCOPE] },
+    handler: ({ request }) => jsonResult({ caller: request.principal?.id }),
+  });
+  const greet = definePrompt()({
+    name: 'greet_confirmed',
+    description: 'Ask before greeting.',
+    argsSchema: z.object({}),
+    handler({ request }) {
+      if (acceptedContent(request.inputResponses, 'confirm', confirmationSchema)) return { messages: [] };
+      return inputRequired({
+        inputRequests: { confirm: inputRequired.elicit({ message: 'OK?', requestedSchema: confirmationSchema }) },
+      });
+    },
+  });
   const policyStore = createPolicyStore();
   const factory = createServerFactory(() => {
     const app = createMcpServer<object>({
       identity: { name: 'factory', version: '1.0.0' },
-      plugins: [definePlugin({ name: 'factory', version: '1.0.0', features: [count, confirm] })],
+      plugins: [definePlugin({ name: 'factory', version: '1.0.0', features: [count, confirm, identify, greet] })],
       createContext: () => ({}),
       policyStore,
     });
@@ -151,6 +172,37 @@ describe('MCP server factory', () => {
     expect(confirmed.content).toEqual([{ type: 'text', text: 'confirmed' }]);
     await client.close();
     await expectAllStopped(applications);
+  });
+
+  it.each([MODERN_REVISION, EARLIER_REVISION])('should keep callers separate over %s HTTP', async (revision) => {
+    const { factory } = createFixture();
+    const handler = createMcpHandler(factory);
+    /** Calls the identity tool as one verified caller. */
+    const callAs = async (clientId: string, scopes: string[]): Promise<unknown> => {
+      const authInfo = { token: 'test-token', clientId, scopes };
+      const client = createClient(revision);
+      await client.connect(
+        new StreamableHTTPClientTransport(new URL('http://localhost/mcp'), {
+          fetch: (url, init): Promise<Response> => handler.fetch(new Request(url, init), { authInfo }),
+        })
+      );
+      const result = await client.callTool({ name: 'identify_caller', arguments: {} });
+      await client.close();
+      return result.structuredContent;
+    };
+    expect(await callAs('one', [READ_SCOPE])).toEqual({ caller: 'one' });
+    expect(await callAs('two', [READ_SCOPE])).toEqual({ caller: 'two' });
+    expect(await callAs('one', [])).toMatchObject({ error: { code: McpErrorCode.INSUFFICIENT_PERMISSIONS } });
+  });
+
+  it('should ask for input from a prompt', async () => {
+    const { factory } = createFixture();
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    serveStdio(factory, { transport: serverTransport });
+    const client = createClient(MODERN_REVISION);
+    await client.connect(clientTransport);
+    expect(await client.getPrompt({ name: 'greet_confirmed', arguments: {} })).toMatchObject({ messages: [] });
+    await client.close();
   });
 
   it('should stop an application whose server closes without connecting', async () => {

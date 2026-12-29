@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import {
   createMcpServer,
+  createServerFactory,
   definePlugin,
   defineTool,
   jsonResult,
@@ -35,7 +36,10 @@ const serviceTool = defineTool<ApplicationContext>()({
   inputSchema: z.object({}),
   outputSchema: z.object({ serviceUrl: z.string().url() }),
   policy,
-  handler: ({ context }) => jsonResult({ serviceUrl: context.serviceUrl }),
+  handler: async ({ context, request }) => {
+    await request.reportProgress({ progress: 1, total: 1 });
+    return jsonResult({ serviceUrl: context.serviceUrl });
+  },
 });
 const tools: readonly ToolDefinition<ApplicationContext>[] = [serviceTool];
 const plugin = definePlugin<ApplicationContext>({ name: 'example-plugin', version: '1.0.0', features: tools });
@@ -47,6 +51,7 @@ export const application: McpApplication<ApplicationContext> = createMcpServer({
   middleware: [requestLogging(logger)],
 });
 
+export const serverFactory = createServerFactory(() => application);
 export const transport = stdioTransport();
 export const representativeErrors = [
   McpErrorCode.AUTHENTICATION_REQUIRED,

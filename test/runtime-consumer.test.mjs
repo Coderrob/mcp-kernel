@@ -13,6 +13,7 @@ for (const kernel of [esmKernel, commonJsKernel]) {
   assert.equal(typeof kernel.jsonResult, 'function');
   assert.equal(typeof kernel.stdioTransport, 'function');
   assert.equal(typeof kernel.createPolicyStore, 'function');
+  assert.equal(typeof kernel.createServerFactory, 'function');
   assert.equal(new kernel.McpTimeoutError(1).name, 'McpTimeoutError');
   assert.equal(new kernel.McpNotFoundError('record').name, 'McpNotFoundError');
 }

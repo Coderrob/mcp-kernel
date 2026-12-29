@@ -75,7 +75,7 @@ const deleteRecord = defineTool<AppContext>()({
 - `acceptedContent` also returns `undefined` when the user declines or the answer is invalid. This example then asks again; use the SDK's `inputResponse` to treat a refusal differently.
 - Pass `requestState` to carry a string between rounds. It and the answers come back through the client, so never trust them for authorization without your own integrity check.
 - Calls that carry answers bypass the cache.
-- The client must support the kind of input requested. Over HTTP, earlier protocol revisions also need [sessions](transports.md#with-sessions).
+- The client must support the kind of input requested. Over HTTP, earlier protocol revisions also need [sessions](transports.md#with-sessions). Otherwise the call fails immediately with an error that names the missing capability.
 
 ## Caller identity
 
@@ -178,7 +178,7 @@ Policies apply in a fixed order: scopes, rate limit, cache lookup, handler, outp
 - **Transformed inputs** are supported when they contain JSON values, `Date`, `URL`, or `bigint`. A call whose input contains anything else, such as a `Map` or class instance, runs without the cache.
 - **Results** are stored as JSON copies, so changing a returned result never affects later hits. A result that JSON cannot represent is not cached.
 - **Invalidation** happens whenever the writing handler settles, even after an error, cancellation, or timeout, because it may already have changed data. A read that was running at that moment is not cached.
-- **Identical simultaneous calls** share one handler run: later callers wait for the first and use its cached result. If it fails, is cancelled, or cannot be cached, each waiting caller runs the handler itself.
+- **Identical simultaneous calls** share one handler run: later callers wait for the first and use its cached result. If it fails, is cancelled, or cannot be cached, each waiting caller runs the handler itself. Set a timeout on cached tools, because a first call that never finishes otherwise holds the callers waiting for it.
 
 Do not cache results that depend on scopes or attributes that can change under one principal ID.
 
