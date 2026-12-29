@@ -23,7 +23,7 @@ How you start an application decides which protocol revisions it serves:
 
 `createServerFactory` adapts your application to these SDK entry points. Its callback must return a new, unstarted application each time, because the SDK requests one server for each HTTP request or stdio connection. A client pinned to `2026-07-28` cannot connect to an application started with `app.start`; clients that negotiate fall back to an earlier revision.
 
-Load the kernel and the SDK in the same module format. If one uses `import` and the other `require`, Node.js loads two copies of the SDK, and its entry points do not recognize the kernel's servers.
+Use `import` for these SDK entry points. The kernel is an ES module, so loading them with `require` gives you a second, CommonJS copy of the SDK that does not recognize the kernel's servers. In a CommonJS file, use `await import('@modelcontextprotocol/server')`.
 
 ## Serve stdio
 

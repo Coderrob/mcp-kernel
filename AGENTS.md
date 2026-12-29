@@ -12,7 +12,7 @@ The normal application flow is:
 4. Start with `app.start(stdioTransport())` or a custom SDK transport, or pass `createServerFactory` to the SDK's `createMcpHandler` or `serveStdio` to serve protocol revision `2026-07-28` too. Handlers receive `input`, `context`, and `request` metadata, including cancellation, progress, answers to `inputRequired`, and an optional principal.
 5. The application stops itself when its connection closes; call `app.stop()` for other shutdown, such as signals. One application serves one connection. For integration tests, use `connectTestClient` and close the returned test connection.
 
-Copy a working example from [README.md](README.md) or [getting started](docs/getting-started.md), rather than inventing API signatures. Consumers import only `@coderrob/mcp-kernel`; the package supports ESM, CommonJS, and bundled declarations.
+Copy a working example from [README.md](README.md) or [getting started](docs/getting-started.md), rather than inventing API signatures. Consumers import only `@coderrob/mcp-kernel`; the package is ESM-only with bundled declarations.
 
 ## Documentation map
 
@@ -45,7 +45,7 @@ Keep README examples and the relevant guide consistent with public API changes. 
 | `src/mcp/transports.ts`, `testing.ts`              | Transport factories and linked in-memory SDK test client            |
 | `src/types/`                                       | Shared contracts; `mcp-testing.ts` supports internal tests          |
 | `src/shared/`                                      | Protocol constants and stderr logging                               |
-| `test/`                                            | Downstream package type and ESM/CommonJS runtime checks             |
+| `test/`                                            | Downstream package type and runtime checks                          |
 | `scripts/`                                         | Architecture/package checks and release preparation                 |
 | `.github/workflows/`                               | Cross-platform CI, release PR preparation, and npm publishing       |
 
@@ -90,7 +90,7 @@ Prioritize behavioral regressions and missing tests; leave formatting enforcemen
 - Cache only eligible read-only tools, invalidate tags whenever a writing handler settles (including failures and timeouts), never store a read that overlapped an invalidation, never cache a call that carries answers from the user, respect capacity limits, and count cache hits toward rate limits. Checking for an identical running read and registering a new one must happen without an intervening `await`. These stores live in one process, private to an application or shared through `createPolicyStore`; they are not distributed guarantees, and `stop` must not clear a shared one.
 - Treat cancellation as cooperative: timeouts signal handlers but cannot forcibly stop JavaScript side effects. Abort reasons are typed kernel errors that distinguish timeout, client cancellation, and shutdown. Preserve signal propagation and resource cleanup on startup, connection, and shutdown failures.
 - Keep unexpected errors from tools, resources, and prompts sanitized and typed error details caller-safe. Stdio stdout is reserved for protocol traffic; use stderr logging and keep secrets out of free-form messages.
-- Check public export/type compatibility and both built module formats when changing the package API.
+- Check public export/type compatibility and the built ES module when changing the package API.
 
 ## Releases and completion
 

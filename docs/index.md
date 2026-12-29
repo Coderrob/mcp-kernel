@@ -16,6 +16,6 @@ It uses the MCP TypeScript SDK v2 server and client packages and Zod 4. To upgra
 | Report progress, ask for input, and configure identity, middleware, scopes, caching, rate limits, timeouts, and errors | [Runtime and policies](runtime.md)    |
 | Verify, package, or release a change                                                                                   | [Development](development.md)         |
 
-The supported consumer import path is `@coderrob/mcp-kernel`. The package provides ESM, CommonJS, and bundled TypeScript declarations. It requires Node.js 24.15 or newer.
+The supported consumer import path is `@coderrob/mcp-kernel`. The package is an ES module with bundled TypeScript declarations. It requires Node.js 24.15 or newer.
 
 The package is licensed under [GPL-3.0-only](https://github.com/Coderrob/mcp-kernel/blob/main/LICENSE).

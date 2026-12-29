@@ -25,7 +25,7 @@ npm install @coderrob/mcp-kernel@^0.2.0 @modelcontextprotocol/server@^2.1.0 @mod
 
 Upgrading from `0.1.x` requires replacing the v1 `@modelcontextprotocol/sdk` peer with the v2 server and client packages and upgrading Zod 3 to 4. See the [v0.1.1 README](https://github.com/Coderrob/mcp-kernel/blob/v0.1.1/README.md) for the older release.
 
-The package exports ESM and CommonJS entry points with bundled TypeScript declarations. Consumers import from `@coderrob/mcp-kernel` only.
+The package is an ES module with bundled TypeScript declarations. CommonJS applications can load it with `require()`, which Node.js supports for ES modules. Consumers import from `@coderrob/mcp-kernel` only.
 
 ## Create a server
 

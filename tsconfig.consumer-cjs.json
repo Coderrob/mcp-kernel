@@ -1,8 +1,0 @@
-{
-  "extends": "./tsconfig.consumer.json",
-  "compilerOptions": {
-    "module": "Node16",
-    "moduleResolution": "Node16"
-  },
-  "include": ["test/consumer-commonjs.cts"]
-}

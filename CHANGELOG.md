@@ -16,7 +16,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Exported `MAX_MCP_TIMEOUT_MS`, the longest supported timeout, and `UNEXPECTED_ERROR_MESSAGE`, the text returned for sanitized failures.
 - Added a Dependabot configuration that combines all ecosystems in one pull request, with a 12-day cooldown.
 - Added `createPolicyStore` and the `policyStore` option, which keep caching and rate limits working when a server creates one application per HTTP request or session.
-- Added CommonJS type declarations, so TypeScript projects using `Node16` or `Node18` module resolution can import the package from CommonJS.
 - Log the underlying causes of a failure, including the properties that did not match an output schema, in a `causes` field that clients never receive.
 
 ### Changed
@@ -41,6 +40,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Removed
 
+- Remove the CommonJS build; the package is now ESM-only. Node.js can still load it with `require()`. TypeScript projects that compile to CommonJS need `NodeNext` or `Node20` module settings.
 - Remove the obsolete `module` package field; `exports` selects the ES module build.
 - Remove the outdated September 2026 audit from the documentation.
 

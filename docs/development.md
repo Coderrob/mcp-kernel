@@ -12,16 +12,16 @@ yarn verify
 
 `verify` runs formatting, lint, production and test type checking, source architecture checks, circular dependency detection, unused dependency/export checks, the Rollup build, coverage tests, downstream type/runtime consumer checks, and package file verification. Per-file coverage thresholds are 95% for statements, branches, functions, and lines.
 
-| Command               | Purpose                                                          |
-| --------------------- | ---------------------------------------------------------------- |
-| `yarn build`          | Build ESM, CommonJS, source maps, and bundled declarations.      |
-| `yarn lint`           | Run ESLint with no warnings allowed.                             |
-| `yarn test`           | Run Vitest with coverage.                                        |
-| `yarn typecheck`      | Check source and test TypeScript.                                |
-| `yarn format`         | Apply repository formatting.                                     |
-| `yarn consumer:check` | Validate downstream TypeScript and load both built entry points. |
-| `yarn package:check`  | Validate the npm tarball file allowlist without publishing.      |
-| `yarn publish:check`  | Run verification and an npm publish dry run.                     |
+| Command               | Purpose                                                        |
+| --------------------- | -------------------------------------------------------------- |
+| `yarn build`          | Build the ES module, source maps, and bundled declarations.    |
+| `yarn lint`           | Run ESLint with no warnings allowed.                           |
+| `yarn test`           | Run Vitest with coverage.                                      |
+| `yarn typecheck`      | Check source and test TypeScript.                              |
+| `yarn format`         | Apply repository formatting.                                   |
+| `yarn consumer:check` | Validate downstream TypeScript and load the built entry point. |
+| `yarn package:check`  | Validate the npm tarball file allowlist without publishing.    |
+| `yarn publish:check`  | Run verification and an npm publish dry run.                   |
 
 `verify` builds before running tests so its coverage report remains available. Standalone `build` cleans generated distribution and coverage directories. Run `yarn test` after a standalone build when retaining a coverage report is needed. Consumer and package checks require an existing build.
 
