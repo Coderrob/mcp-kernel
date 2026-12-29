@@ -12,7 +12,7 @@
  * You should have received a copy of the GNU General Public License
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
-import type { CallToolResult, StandardSchemaWithJSON } from '@modelcontextprotocol/server';
+import type { CallToolResult, ContentBlock, StandardSchemaWithJSON } from '@modelcontextprotocol/server';
 import type { z } from 'zod';
 
 import { McpOutputError } from './errors.js';
@@ -29,6 +29,21 @@ export function markParsedOutput(result: Readonly<CallToolResult>): CallToolResu
   const { structuredContent } = result;
   if (typeof structuredContent === 'object' && structuredContent !== null) parsedOutputs.add(structuredContent);
   return result;
+}
+
+/**
+ * Replaces the text copy of structured content, such as the one `jsonResult` adds.
+ * @param result - Handler result with structured content.
+ * @param text - JSON text of the parsed content.
+ * @returns The updated content blocks. A handler may omit them, and the SDK then adds a text copy.
+ */
+function updateTextCopy(result: Readonly<CallToolResult>, text: string): ContentBlock[] {
+  if (!Array.isArray(result.content)) return result.content;
+  const original = JSON.stringify(result.structuredContent);
+  return result.content.map(
+    /** Updates one block when it holds the original text. */ (block) =>
+      'text' in block && block.text === original ? { ...block, text } : block
+  );
 }
 
 /**
@@ -49,11 +64,7 @@ export function parseToolOutput(
   if (!result.structuredContent) throw new McpOutputError();
   const parsed = schema.safeParse(result.structuredContent);
   if (!parsed.success) throw new McpOutputError({ cause: parsed.error });
-  const original = JSON.stringify(result.structuredContent);
-  const content = result.content.map(
-    /** Updates a text copy of the structured content. */ (block) =>
-      'text' in block && block.text === original ? { ...block, text: JSON.stringify(parsed.data) } : block
-  );
+  const content = updateTextCopy(result, JSON.stringify(parsed.data));
   return markParsedOutput({ ...result, content, structuredContent: parsed.data });
 }
 

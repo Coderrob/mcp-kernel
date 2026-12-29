@@ -21,6 +21,7 @@ import { createMcpServer } from './application.js';
 import { definePlugin, defineTool } from './definitions.js';
 import { jsonResult } from './results.js';
 import { connectTestClient } from './testing.js';
+import { parseToolOutput } from './tool-output.js';
 
 const OUTPUT = z.object({ count: z.string().transform(Number).pipe(z.number()) });
 
@@ -79,5 +80,11 @@ describe('tool output', () => {
     } finally {
       await connection.close();
     }
+  });
+
+  it('should accept structured content without content blocks', () => {
+    const result = jsonResult({ count: '5' });
+    Reflect.deleteProperty(result, 'content');
+    expect(parseToolOutput(OUTPUT, result)).toEqual({ content: undefined, structuredContent: { count: 5 } });
   });
 });
