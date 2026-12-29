@@ -14,11 +14,11 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { McpConfigurationError, McpRateLimitError } from './errors.js';
+import { McpConfigurationError } from './errors.js';
 import { createPolicyStore } from './policy-store.js';
 import { jsonResult } from './results.js';
 
-const CACHE_POLICY = { ttlMs: 1_000, tags: ['records'] };
+const TAGS = ['records'];
 
 describe('createPolicyStore', () => {
   afterEach(() => {
@@ -30,48 +30,51 @@ describe('createPolicyStore', () => {
     expect(() => createPolicyStore({ rateLimitCapacity: 1.5 })).toThrow(McpConfigurationError);
   });
 
-  it('should expire results and refuse reads that overlapped an invalidation', () => {
+  it('should expire results and refuse reads that overlapped an invalidation', async () => {
     vi.useFakeTimers();
     const store = createPolicyStore();
-    const revision = store.revision;
-    store.storeResult('key', CACHE_POLICY, jsonResult({ value: 1 }), revision);
-    expect(store.readResult('key')).toMatchObject({ structuredContent: { value: 1 } });
+    const { revision } = await store.readResult('key', TAGS);
+    const entry = { result: jsonResult({ value: 1 }), ttlMs: 1_000, tags: TAGS, revision };
+    await store.storeResult('key', entry);
+    expect(await store.readResult('key', TAGS)).toMatchObject({ result: { structuredContent: { value: 1 } } });
 
     vi.advanceTimersByTime(1_000);
-    expect(store.readResult('key')).toBeUndefined();
+    expect(await store.readResult('key', TAGS)).toEqual({ result: undefined, revision });
 
-    store.invalidate(['records']);
-    store.storeResult('key', CACHE_POLICY, jsonResult({ value: 1 }), revision);
-    expect(store.readResult('key')).toBeUndefined();
+    await store.invalidate(['unrelated']);
+    await store.storeResult('key', entry);
+    expect(await store.readResult('key', TAGS)).toMatchObject({ result: { structuredContent: { value: 1 } } });
+
+    await store.invalidate(TAGS);
+    await store.storeResult('key', entry);
+    expect((await store.readResult('key', TAGS)).result).toBeUndefined();
   });
 
-  it('should limit calls within a window and restart after it ends or the store is cleared', () => {
+  it('should limit calls within a window and restart after it ends or the store is cleared', async () => {
     vi.useFakeTimers();
     const store = createPolicyStore();
     const policy = { maxRequests: 2, windowMs: 1_000 };
-    store.countCall('caller', policy);
-    store.countCall('caller', policy);
-    expect(() => {
-      store.countCall('caller', policy);
-    }).toThrow(McpRateLimitError);
+    expect(await store.countCall('caller', policy)).toBeUndefined();
+    expect(await store.countCall('caller', policy)).toBeUndefined();
+    vi.advanceTimersByTime(400);
+    expect(await store.countCall('caller', policy)).toBe(600);
 
-    vi.advanceTimersByTime(1_000);
-    expect(() => {
-      store.countCall('caller', { ...policy, maxRequests: 1 });
-    }).not.toThrow();
-    store.clear();
-    expect(() => {
-      store.countCall('caller', { ...policy, maxRequests: 1 });
-    }).not.toThrow();
+    vi.advanceTimersByTime(600);
+    const single = { ...policy, maxRequests: 1 };
+    expect(await store.countCall('caller', single)).toBeUndefined();
+    await store.clear();
+    expect(await store.countCall('caller', single)).toBeUndefined();
   });
 
-  it('should not cache a read that was running when the store was cleared', () => {
+  it('should not cache a read that was running when the store was cleared', async () => {
     const store = createPolicyStore();
-    const { revision } = store;
-    store.clear();
-    store.storeResult('key', { ttlMs: 1_000 }, jsonResult({ value: 1 }), revision);
-    expect(store.readResult('key')).toBeUndefined();
-    store.storeResult('key', { ttlMs: 1_000 }, jsonResult({ value: 2 }), store.revision);
-    expect(store.readResult('key')).toMatchObject({ structuredContent: { value: 2 } });
+    const entry = { result: jsonResult({ value: 1 }), ttlMs: 1_000, tags: [] };
+    const { revision } = await store.readResult('key', []);
+    await store.clear();
+    await store.storeResult('key', { ...entry, revision });
+    const after = await store.readResult('key', []);
+    expect(after.result).toBeUndefined();
+    await store.storeResult('key', { ...entry, revision: after.revision });
+    expect((await store.readResult('key', [])).result).toMatchObject({ structuredContent: { value: 1 } });
   });
 });

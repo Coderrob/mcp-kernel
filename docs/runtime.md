@@ -87,7 +87,7 @@ The kernel does not verify credentials. An HTTP transport passes `authInfo` that
 | `scopes`        | `authInfo.scopes`   |
 | `attributes`    | `authInfo.extra`    |
 
-Stdio and the in-memory test transport supply no `authInfo`, so their requests have no principal.
+Stdio supplies no `authInfo`, so its requests have no principal. Neither do in-memory test clients, unless you [sign them in](getting-started.md#test-a-tool-that-requires-scopes).
 
 !!! warning "A client ID is not a user ID"
 
@@ -199,7 +199,24 @@ Share a store only between applications built from the same definitions and an e
 
 `cacheCapacity` defaults to 1,000 and `rateLimitCapacity` to 10,000; both accept positive integers. Set them on the store when you share one, and otherwise on `createMcpServer`. At capacity, expired entries go first and then the oldest, which can reset a caller's rate limit early.
 
-A store does not coordinate several processes. Enforce abuse limits across processes at a gateway.
+This store lives in one process. To cover several processes, enforce abuse limits at a gateway or write your own store.
+
+### Share state between processes
+
+Implement `McpPolicyStore` over a database or cache server and pass it as `policyStore`. Its methods may return promises. The kernel relies on these rules:
+
+| Method        | Must do                                                                                                                                  |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `readResult`  | Return the cached result, if any, and a `revision` that describes the current state of the given tags.                                   |
+| `storeResult` | Save the result only if the revision still matches. Compare and save in one atomic step.                                                 |
+| `invalidate`  | Delete results that share a tag, and change the revision of each tag even when nothing is cached.                                        |
+| `countCall`   | Count in one atomic step. Return `undefined` when the call may run, or the milliseconds until the window ends when it is over the limit. |
+| `clear`       | Delete all state and change every revision, including the one returned for no tags.                                                      |
+
+- **Failures:** when the cache fails, the kernel logs an error and runs the handler. When `countCall` fails, the call is rejected, because its limit is unknown. A failed `invalidate` can leave old results in place until they expire.
+- **Timeouts:** give each store operation its own short timeout. A tool's `timeoutMs` includes time spent in the store.
+- **Privacy:** cache keys contain the caller's ID and the tool input. Hash them if the store must not hold that data. Results are stored as returned.
+- **Simultaneous calls:** identical calls share one handler run only within a process.
 
 ### Timeouts and cancellation
 

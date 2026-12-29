@@ -34,15 +34,18 @@ npm install @coderrob/mcp-kernel @modelcontextprotocol/server@^2.1.0 @modelconte
 **2. Add your server.** Save this as `server.ts`:
 
 ```typescript
-import { createMcpServer, definePlugin, defineTool, jsonResult, stdioTransport } from '@coderrob/mcp-kernel';
+import { createKit, jsonResult, stdioTransport } from '@coderrob/mcp-kernel';
 import { z } from 'zod';
 
 interface AppContext {
   greeting: string;
 }
 
+// The kit tells every tool and plugin which context it will receive.
+const kit = createKit<AppContext>();
+
 // A tool is something an AI assistant can ask your server to do.
-const hello = defineTool<AppContext>()({
+const hello = kit.tool({
   name: 'hello_user',
   description: 'Greet someone by name.',
   inputSchema: z.object({ name: z.string().min(1) }),
@@ -50,9 +53,9 @@ const hello = defineTool<AppContext>()({
   handler: ({ input, context }) => jsonResult({ message: `${context.greeting}, ${input.name}` }),
 });
 
-const app = createMcpServer<AppContext>({
+const app = kit.server({
   identity: { name: 'greeting-server', version: '1.0.0' },
-  plugins: [definePlugin({ name: 'greetings', version: '1.0.0', features: [hello] })],
+  plugins: [kit.plugin({ name: 'greetings', version: '1.0.0', features: [hello] })],
   createContext: () => ({ greeting: 'Hello' }),
 });
 
@@ -84,14 +87,16 @@ The result includes `"message": "Hello, Ada"`. Node.js runs the TypeScript file 
 
 ![Tools, resources, and prompts are grouped into a plugin. The plugin and your context go into your app, which talks to an MCP client over stdio or HTTP.](docs/assets/how-it-fits.svg)
 
-| Piece         | What it is                                                            | Create it with                               |
-| ------------- | --------------------------------------------------------------------- | -------------------------------------------- |
-| **Tool**      | An action, such as "create a ticket"                                  | `defineTool`                                 |
-| **Resource**  | Data to read, such as a file or a record                              | `defineResource` or `defineResourceTemplate` |
-| **Prompt**    | A reusable message with blanks to fill in                             | `definePrompt`                               |
-| **Plugin**    | A group of related tools, resources, and prompts                      | `definePlugin`                               |
-| **Context**   | Things your handlers share, such as a database client                 | `createContext`                              |
-| **Transport** | How clients connect: stdio for local use, HTTP for use over a network | `stdioTransport` or `createServerFactory`    |
+| Piece         | What it is                                                            | Create it with                            |
+| ------------- | --------------------------------------------------------------------- | ----------------------------------------- |
+| **Tool**      | An action, such as "create a ticket"                                  | `kit.tool`                                |
+| **Resource**  | Data to read, such as a file or a record                              | `kit.resource` or `kit.resourceTemplate`  |
+| **Prompt**    | A reusable message with blanks to fill in                             | `kit.prompt`                              |
+| **Plugin**    | A group of related tools, resources, and prompts                      | `kit.plugin`                              |
+| **Context**   | Things your handlers share, such as a database client                 | `createContext`                           |
+| **Transport** | How clients connect: stdio for local use, HTTP for use over a network | `stdioTransport` or `createServerFactory` |
+
+`createKit` saves you from repeating your context type. The separate functions `defineTool`, `definePlugin`, and `createMcpServer` do the same work.
 
 ## What happens during a tool call
 
@@ -141,6 +146,12 @@ const result = await connection.client.callTool({ name: 'hello_user', arguments:
 await connection.close();
 ```
 
+To test a tool that needs permission, sign the test client in:
+
+```typescript
+const connection = await connectTestClient(app, { principal: { id: 'ada', scopes: ['records:read'] } });
+```
+
 Create a new app for each test. An app can't restart after it stops. [Getting started](docs/getting-started.md#test-through-the-protocol) has a full test file.
 
 ## Choose how to run it
@@ -155,7 +166,7 @@ Create a new app for each test. An app can't restart after it stops. [Getting st
 
 - **Check sign-ins yourself.** The kernel trusts the identity your app gives it. It does not check tokens.
 - **Know who the caller is.** By default, the caller is the client app, not the person using it. Read [caller identity](docs/runtime.md#caller-identity) before you cache results that belong to one person.
-- **Share limits over HTTP.** Each HTTP request gets a new app. Share one `createPolicyStore()` between them, or rate limits and caching will have no effect.
+- **Share limits over HTTP.** Each HTTP request gets a new app. Share one `createPolicyStore()` between them, or rate limits and caching will have no effect. To share limits between several servers, [write your own store](docs/runtime.md#share-state-between-processes).
 - **Stop cleanly.** The app stops when its client disconnects. Also call `app.stop()` when your process is told to quit.
 - **Keep stdout clear.** With stdio, stdout carries MCP messages, so `console.log` breaks the connection. Use `createStderrLogger` instead.
 

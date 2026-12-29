@@ -17,8 +17,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 import { McpApplicationState } from '../shared/constants/mcp-protocol.js';
+import type { McpTestClientOptions } from '../types/mcp.js';
 import { createMcpServer } from './application.js';
 import { definePlugin, defineTool } from './definitions.js';
+import { McpErrorCode } from './errors.js';
 import { jsonResult } from './results.js';
 import { connectTestClient } from './testing.js';
 
@@ -91,5 +93,35 @@ describe('connectTestClient', () => {
     await connection.close();
     await connection.close();
     expect(app.state).toBe(McpApplicationState.STOPPED);
+  });
+
+  it('should sign the client in with the requested identity', async () => {
+    const tool = defineTool<object>()({
+      name: 'protected_tool',
+      description: 'Return the caller.',
+      inputSchema: z.object({}),
+      policy: { requiredScopes: ['read'] },
+      handler: ({ request }) => jsonResult({ ...request.principal }),
+    });
+    /** Calls the protected tool with the given test options. */
+    const callWith = async (options?: McpTestClientOptions): Promise<unknown> => {
+      const app = createMcpServer({
+        identity: { name: 'signed-in', version: '1.0.0' },
+        plugins: [definePlugin({ name: 'signed-in', version: '1.0.0', features: [tool] })],
+        createContext: () => ({}),
+      });
+      const connection = await connectTestClient(app, options);
+      try {
+        return (await connection.client.callTool({ name: tool.name, arguments: {} })).structuredContent;
+      } finally {
+        await connection.close();
+      }
+    };
+    const principal = { id: 'client', scopes: ['read'], attributes: { sub: 'ada' } };
+    expect(await callWith({ principal })).toEqual(principal);
+    expect(await callWith({ principal: { id: 'client' } })).toMatchObject({
+      error: { code: McpErrorCode.INSUFFICIENT_PERMISSIONS },
+    });
+    expect(await callWith()).toMatchObject({ error: { code: McpErrorCode.AUTHENTICATION_REQUIRED } });
   });
 });

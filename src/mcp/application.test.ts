@@ -32,6 +32,7 @@ import type {
   McpInvocation,
   McpMiddleware,
   McpMiddlewareInvocation,
+  McpPolicyStore,
   SdkRequestExtra,
 } from '../types/mcp.js';
 import type { ICachedReadFixture, IMcpApplicationTestContext as TestContext } from '../types/mcp-testing.js';
@@ -55,6 +56,13 @@ import { connectTestClient } from './testing.js';
 import { defineTransport } from './transports.js';
 
 const CACHE_TAG = 'values';
+const EMPTY_STORE: McpPolicyStore = {
+  readResult: () => ({ revision: '' }),
+  storeResult: () => undefined,
+  invalidate: () => undefined,
+  countCall: () => undefined,
+  clear: () => undefined,
+};
 const RECORDS_READ_SCOPE = 'records:read';
 
 /**
@@ -1682,5 +1690,120 @@ describe('MCP startup cleanup', () => {
     await expect(app.start({ name: 'offline', create: () => transport })).rejects.toThrow('offline');
     expect(results).toMatchObject([{ isError: true }]);
     expect(handler).not.toHaveBeenCalled();
+  });
+});
+
+describe('MCP asynchronous policy stores', () => {
+  const read = defineTool<TestContext>()({
+    name: 'stored_read',
+    description: 'Read a value.',
+    inputSchema: z.object({}),
+    annotations: { readOnlyHint: true },
+    policy: { cache: { ttlMs: 10_000, tags: [CACHE_TAG] }, rateLimit: { maxRequests: 2, windowMs: 10_000 } },
+    handler: () => jsonResult({ id: globalThis.crypto.randomUUID() }),
+  });
+  const write = defineTool<TestContext>()({
+    name: 'stored_write',
+    description: 'Change a value.',
+    inputSchema: z.object({}),
+    policy: { invalidates: [CACHE_TAG] },
+    handler: () => textResult('written'),
+  });
+
+  /**
+   * Starts an application that uses a policy store.
+   * @param policyStore - Store under test.
+   * @param errors - Receives logged error messages.
+   * @returns A function that calls a tool by name.
+   */
+  async function createCaller(
+    policyStore: McpPolicyStore,
+    errors: string[] = []
+  ): Promise<(name: string) => Promise<CallToolResult | InputRequiredResult>> {
+    const app = createMcpServer<TestContext>({
+      identity: { name: 'stored', version: '1.0.0' },
+      plugins: [definePlugin({ name: 'stored', version: '1.0.0', features: [read, write] })],
+      createContext: () => ({ prefix: '' }),
+      logger: createRecordingLogger(errors),
+      policyStore,
+    });
+    await connectTestClient(app);
+    return (name) => app.invokeTool(findTool(app, name), {}, createRequestExtra());
+  }
+
+  it('should cache, invalidate, and limit calls through promises', async () => {
+    const memory = createPolicyStore();
+    const call = await createCaller({
+      readResult: async (key, tags) => memory.readResult(key, tags),
+      storeResult: async (key, entry) => memory.storeResult(key, entry),
+      invalidate: async (tags) => memory.invalidate(tags),
+      countCall: async (key, policy) => memory.countCall(key, policy),
+      clear: async () => memory.clear(),
+    });
+    const [first, second] = await Promise.all([call(read.name), call(read.name)]);
+    expect(second).toEqual(first);
+    expect(await call(read.name)).toMatchObject({ structuredContent: { error: { code: McpErrorCode.RATE_LIMITED } } });
+    await memory.clear();
+    const third = await call(read.name);
+    await call(write.name);
+    expect(await call(read.name)).not.toEqual(third);
+  });
+
+  it('should keep serving when the cache fails but reject calls it cannot count', async () => {
+    const errors: string[] = [];
+    const memory = createPolicyStore();
+    const fail = (): Promise<never> => Promise.reject(new Error('store offline'));
+    const readFails = await createCaller({ ...EMPTY_STORE, readResult: fail }, errors);
+    expect((await readFails(read.name)).isError).not.toBe(true);
+    const writeFails = await createCaller(
+      {
+        ...EMPTY_STORE,
+        readResult: (key, tags) => memory.readResult(key, tags),
+        storeResult: fail,
+        invalidate: fail,
+      },
+      errors
+    );
+    expect((await writeFails(read.name)).isError).not.toBe(true);
+    expect(await writeFails(write.name)).toEqual(textResult('written'));
+    expect(errors).toEqual([
+      'Failed to read the MCP cache',
+      'Failed to write the MCP cache',
+      'Failed to invalidate the MCP cache; results may be out of date',
+    ]);
+    const countFails = await createCaller({ ...EMPTY_STORE, countCall: fail });
+    expect(await countFails(read.name)).toMatchObject({
+      structuredContent: { error: { code: McpErrorCode.INTERNAL_ERROR } },
+    });
+  });
+
+  it('should not start a handler that was cancelled while its call was being counted', async () => {
+    const handler = vi.fn(() => textResult('ran'));
+    const counted = Promise.withResolvers<undefined>();
+    const tool = defineTool<TestContext>()({
+      name: 'counted_write',
+      description: 'Change a value.',
+      inputSchema: z.object({}),
+      policy: { rateLimit: { maxRequests: 1, windowMs: 1_000 } },
+      handler,
+    });
+    const app = createMcpServer<TestContext>({
+      identity: { name: 'counted', version: '1.0.0' },
+      plugins: [definePlugin({ name: 'counted', version: '1.0.0', features: [tool] })],
+      createContext: () => ({ prefix: '' }),
+      policyStore: { ...EMPTY_STORE, countCall: () => counted.promise },
+    });
+    const connection = await connectTestClient(app);
+    const client = new AbortController();
+    const call = app.invokeTool(
+      findTool(app, tool.name),
+      {},
+      createRequestExtra(undefined, 'test-client', client.signal)
+    );
+    client.abort();
+    counted.resolve(undefined);
+    expect((await call).isError).toBe(true);
+    expect(handler).not.toHaveBeenCalled();
+    await connection.close();
   });
 });

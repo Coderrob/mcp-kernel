@@ -15,7 +15,7 @@
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 
 import { McpTransportName } from '../shared/constants/mcp-protocol.js';
-import type { McpTestConnection } from '../types/mcp.js';
+import type { McpTestClientOptions, McpTestConnection, McpTestPrincipal } from '../types/mcp.js';
 import type { McpApplication } from './application.js';
 import { defineTransport } from './transports.js';
 
@@ -42,13 +42,35 @@ async function closeTestConnection<TContext>(
 }
 
 /**
+ * Attaches a verified identity to every message a transport sends, as an authenticated HTTP transport does.
+ * @param transport - Client side of the in-memory connection.
+ * @param principal - Identity to attach.
+ */
+function signIn(transport: InMemoryTransport, principal: Readonly<McpTestPrincipal>): void {
+  const authInfo = {
+    token: principal.id,
+    clientId: principal.id,
+    scopes: [...(principal.scopes ?? [])],
+    extra: principal.attributes && { ...principal.attributes },
+  };
+  const send = transport.send.bind(transport);
+  transport.send = /** Sends a message with the identity. */ (message, options): Promise<void> =>
+    send(message, { ...options, authInfo });
+}
+
+/**
  * Starts an application on linked in-memory transports and connects an SDK client.
  * @param app - Application under test.
+ * @param options - Identity to test with; the client is unauthenticated by default.
  * @returns A client and an idempotent cleanup boundary for contract tests.
  * @throws {Error} When application startup or the client handshake fails.
  */
-export async function connectTestClient<TContext>(app: Readonly<McpApplication<TContext>>): Promise<McpTestConnection> {
+export async function connectTestClient<TContext>(
+  app: Readonly<McpApplication<TContext>>,
+  options: Readonly<McpTestClientOptions> = {}
+): Promise<McpTestConnection> {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  if (options.principal) signIn(clientTransport, options.principal);
   await app.start(
     defineTransport(McpTransportName.IN_MEMORY, /** Creates the transport instance. */ () => serverTransport)
   );
