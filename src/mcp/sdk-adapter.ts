@@ -35,6 +35,7 @@ import { McpErrorCode, McpHarnessError } from './errors.js';
 import { UNEXPECTED_ERROR_MESSAGE } from './results.js';
 
 const CLIENT_ERROR_CODES: ReadonlySet<McpErrorCode> = new Set([McpErrorCode.INVALID_INPUT, McpErrorCode.NOT_FOUND]);
+import { createSdkOutputSchema } from './tool-output.js';
 
 /**
  * Converts a typed kernel failure into a JSON-RPC error with its caller-safe message and details.
@@ -232,7 +233,7 @@ function registerToolFeature<TContext>(
       title: feature.title,
       description: feature.description,
       inputSchema: feature.inputSchema,
-      outputSchema: feature.outputSchema,
+      outputSchema: feature.outputSchema && createSdkOutputSchema(feature.outputSchema),
       annotations: feature.annotations,
     },
     /** Invokes the registered tool. */ async (

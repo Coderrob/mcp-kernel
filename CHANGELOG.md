@@ -53,7 +53,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Parse prompt arguments once instead of twice.
 - `redact` keeps errors, dates, URLs, maps, and sets readable, no longer reports repeated objects as circular, and covers credentials, passphrases, and private and access keys.
 - Adding a rate-limit window or cached result no longer copies the whole store, so its average cost stays constant as the store grows.
-- Do not cache a read that overlapped an invalidating write.
+- Do not cache a read that overlapped an invalidating write or a call to `policyStore.clear()`.
+- Send undeclared output properties in neither the structured result nor its JSON text copy.
+- Accept output schemas whose parsed value has another type, such as a codec, instead of failing every call.
+- Keep logging fast when objects refer to each other many times, and log maps with object keys without failing or losing entries.
 - Store cached results as independent copies so later changes cannot alter them.
 - Generate manifest input schemas from the values clients send, so defaults are optional, `additionalProperties: false` appears only for strict objects, and transforms no longer throw. Regenerate any checked-in manifest.
 - Return `CANCELLED` instead of `INTERNAL_ERROR` when a call is cancelled while its handler runs.

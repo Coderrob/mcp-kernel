@@ -1652,3 +1652,35 @@ describe('MCP identical reads', () => {
     await connection.close();
   });
 });
+
+describe('MCP startup cleanup', () => {
+  it('should reject calls that arrive while a failed startup is cleaned up', async () => {
+    const handler = vi.fn(() => textResult('ran'));
+    const tool = defineTool<TestContext>()({
+      name: 'late_call',
+      description: 'Must not use disposed dependencies.',
+      inputSchema: z.object({}),
+      handler,
+    });
+    const results: unknown[] = [];
+    const app: McpApplication<TestContext> = createMcpServer<TestContext>({
+      identity: { name: 'late', version: '1.0.0' },
+      plugins: [
+        definePlugin({
+          name: 'late',
+          version: '1.0.0',
+          features: [tool],
+          async dispose() {
+            results.push(await app.invokeTool(findTool(app, tool.name), {}, createRequestExtra()));
+          },
+        }),
+      ],
+      createContext: () => ({ prefix: '' }),
+    });
+    const [transport] = InMemoryTransport.createLinkedPair();
+    vi.spyOn(transport, 'start').mockRejectedValueOnce(new Error('offline'));
+    await expect(app.start({ name: 'offline', create: () => transport })).rejects.toThrow('offline');
+    expect(results).toMatchObject([{ isError: true }]);
+    expect(handler).not.toHaveBeenCalled();
+  });
+});

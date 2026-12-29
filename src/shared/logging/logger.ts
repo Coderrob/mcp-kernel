@@ -21,6 +21,10 @@ const STDERR_FILE_DESCRIPTOR = 2;
 const SENSITIVE_KEY =
   /(authorization|cookie|credential|pass(word|wd|phrase)|secret|token|(access|api|private)[-_]?key)/i;
 const CIRCULAR_VALUE = '[Circular]';
+const REPEATED_VALUE = '[Repeated]';
+
+/** Copies of already logged objects allowed in one record. */
+const MAX_REPEATED_OBJECTS = 100;
 const REDACTED_VALUE = '[REDACTED]';
 
 /** Supported severity levels for repository logging. */
@@ -149,45 +153,94 @@ function renderScalarObject(value: object): string | undefined {
   return undefined;
 }
 
+/** Objects met while redacting one value. */
+class RedactionState {
+  readonly ancestors = new WeakSet<object>();
+  private readonly seen = new WeakSet<object>();
+  private repeats = 0;
+
+  /**
+   * Decides how to log an object. Limiting repeats keeps the cost linear when objects refer to each other often.
+   * @param value - Object about to be copied.
+   * @returns Text that replaces the object, or undefined when it may be copied.
+   */
+  placeholderFor(value: object): string | undefined {
+    if (this.ancestors.has(value)) return CIRCULAR_VALUE;
+    if (this.seen.has(value)) {
+      this.repeats += 1;
+      if (this.repeats > MAX_REPEATED_OBJECTS) return REPEATED_VALUE;
+    }
+    this.seen.add(value);
+    return undefined;
+  }
+}
+
 /**
- * Redacts the fields of one object.
+ * Redacts a field value according to its name.
+ * @param key - Field name or map key.
+ * @param value - Field value.
+ * @param state - Objects already met.
+ * @returns A safe copy of the value.
+ */
+function redactField(key: unknown, value: unknown, state: Readonly<RedactionState>): unknown {
+  return typeof key === 'string' && SENSITIVE_KEY.test(key) ? REDACTED_VALUE : redactValue(value, state);
+}
+
+/**
+ * Redacts the fields of one object. Maps with keys other than text become lists of key and value pairs.
  * @param value - Object to copy.
- * @param ancestors - Objects that contain this one.
+ * @param state - Objects already met.
  * @returns A safe copy.
  */
-function redactFields(value: object, ancestors: WeakSet<object>): unknown {
+function redactFields(value: object, state: Readonly<RedactionState>): unknown {
   if (Array.isArray(value) || value instanceof Set) {
-    return Array.from(value, /** Redacts one item. */ (item: unknown) => redact(item, ancestors));
+    return Array.from(value, /** Redacts one item. */ (item: unknown) => redactValue(item, state));
+  }
+  if (value instanceof Map) {
+    const pairs = Array.from(
+      value,
+      /** Redacts one map entry. */ ([key, nested]: [unknown, unknown]): [unknown, unknown] => [
+        typeof key === 'string' ? key : redactValue(key, state),
+        redactField(key, nested, state),
+      ]
+    );
+    const hasTextKeys = Array.from(value.keys()).every(
+      /** Reports whether a key can name a field. */ (key) => typeof key === 'string'
+    );
+    return hasTextKeys ? Object.fromEntries(pairs) : pairs;
   }
   const entries = value instanceof Error ? errorEntries(value) : Object.entries(value);
-  const fields = value instanceof Map ? Array.from(value.entries()) : entries;
   return Object.fromEntries(
-    fields.map(
-      /** Redacts one structured field. */ ([key, nested]: [unknown, unknown]) => [
-        String(key),
-        SENSITIVE_KEY.test(String(key)) ? REDACTED_VALUE : redact(nested, ancestors),
-      ]
-    )
+    entries.map(/** Redacts one structured field. */ ([key, nested]) => [key, redactField(key, nested, state)])
   );
 }
 
 /**
- * Recursively redacts credentials and handles circular structured values.
+ * Redacts a value nested anywhere in the logged structure.
+ * @param value - Value to copy.
+ * @param state - Objects already met.
+ * @returns A safe copy.
+ */
+function redactValue(value: unknown, state: Readonly<RedactionState>): unknown {
+  if (value === null || typeof value !== 'object') return value;
+  const text = renderScalarObject(value) ?? state.placeholderFor(value);
+  if (text !== undefined) return text;
+  state.ancestors.add(value);
+  try {
+    return redactFields(value, state);
+  } finally {
+    state.ancestors.delete(value);
+  }
+}
+
+/**
+ * Recursively redacts credentials and replaces circular references. An object that appears many times is copied for
+ * its first appearances and then replaced with a marker.
  * @param value - Value to sanitize before logging.
- * @param ancestors - Objects that contain the value, used to detect cycles.
  * @returns A safe copy suitable for structured logging.
  */
-export function redact(value: unknown, ancestors = new WeakSet<object>()): unknown {
-  if (value === null || typeof value !== 'object') return value;
-  if (ancestors.has(value)) return CIRCULAR_VALUE;
-  const text = renderScalarObject(value);
-  if (text !== undefined) return text;
-  ancestors.add(value);
-  try {
-    return redactFields(value, ancestors);
-  } finally {
-    ancestors.delete(value);
-  }
+export function redact(value: unknown): unknown {
+  return redactValue(value, new RedactionState());
 }
 
 /**

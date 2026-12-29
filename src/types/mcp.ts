@@ -256,7 +256,7 @@ export interface McpPolicyStore {
   readonly revision: number;
   /** Returns an independent copy of an unexpired cached result. */
   readResult(key: string): CallToolResult | undefined;
-  /** Caches a result unless one of its tags was invalidated after the given revision. */
+  /** Caches a result unless the store was cleared or one of its tags was invalidated after the given revision. */
   storeResult(key: string, policy: McpToolCachePolicy, result: CallToolResult, revision: number): void;
   /** Removes results that share a tag and prevents reads already in progress from being cached. */
   invalidate(tags: readonly string[]): void;
@@ -266,7 +266,7 @@ export interface McpPolicyStore {
   trackRead(key: string, read: Promise<unknown>): void;
   /** Counts one call, throwing `McpRateLimitError` when the window's allowance is exhausted. */
   countCall(key: string, policy: McpToolRateLimitPolicy): void;
-  /** Discards every cached result and rate-limit window. */
+  /** Discards every cached result and rate-limit window, and prevents reads already in progress from being cached. */
   clear(): void;
 }
 

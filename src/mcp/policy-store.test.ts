@@ -64,4 +64,14 @@ describe('createPolicyStore', () => {
       store.countCall('caller', { ...policy, maxRequests: 1 });
     }).not.toThrow();
   });
+
+  it('should not cache a read that was running when the store was cleared', () => {
+    const store = createPolicyStore();
+    const { revision } = store;
+    store.clear();
+    store.storeResult('key', { ttlMs: 1_000 }, jsonResult({ value: 1 }), revision);
+    expect(store.readResult('key')).toBeUndefined();
+    store.storeResult('key', { ttlMs: 1_000 }, jsonResult({ value: 2 }), store.revision);
+    expect(store.readResult('key')).toMatchObject({ structuredContent: { value: 2 } });
+  });
 });

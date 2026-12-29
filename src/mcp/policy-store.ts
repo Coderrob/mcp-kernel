@@ -55,6 +55,7 @@ class InMemoryPolicyStore implements McpPolicyStore {
   private readonly reads = new Map<string, Promise<void>>();
   private readonly tagRevisions = new Map<string, number>();
   private currentRevision = 0;
+  private clearedRevision = 0;
 
   /**
    * Creates an empty store.
@@ -86,7 +87,7 @@ class InMemoryPolicyStore implements McpPolicyStore {
   }
 
   /**
-   * Caches a result unless one of its tags was invalidated after the read started.
+   * Caches a result unless the store was cleared or one of its tags was invalidated after the read started.
    * @param key - Cache key.
    * @param policy - Cache policy of the tool that produced the result.
    * @param result - Successful, validated result.
@@ -98,6 +99,7 @@ class InMemoryPolicyStore implements McpPolicyStore {
     result: Readonly<CallToolResult>,
     revision: number
   ): void {
+    if (revision < this.clearedRevision) return;
     const tags = policy.tags ?? [];
     const isStale = tags.some(
       /** Compares a tag's latest invalidation with the start of the read. */ (tag) =>
@@ -163,8 +165,11 @@ class InMemoryPolicyStore implements McpPolicyStore {
     window.count += 1;
   }
 
-  /** Discards every cached result and rate-limit window. */
+  /** Discards every cached result and rate-limit window, and prevents reads already in progress from being cached. */
   clear(): void {
+    this.currentRevision += 1;
+    this.clearedRevision = this.currentRevision;
+    this.tagRevisions.clear();
     this.results.clear();
     this.windows.clear();
   }

@@ -195,7 +195,7 @@ createMcpServer({
 });
 ```
 
-Share a store only between applications built from the same definitions and an equivalent context. Entries are separated by server name, tool, and principal, but cache tags apply to the whole store. Stopping an application leaves a shared store intact; call `policyStore.clear()` to empty it.
+Share a store only between applications built from the same definitions and an equivalent context. Entries are separated by server name, tool, and principal, but cache tags apply to the whole store. Stopping an application leaves a shared store intact; call `policyStore.clear()` to empty it, for example after changing data outside your tools. Reads that are still running are then not cached.
 
 `cacheCapacity` defaults to 1,000 and `rateLimitCapacity` to 10,000; both accept positive integers. Set them on the store when you share one, and otherwise on `createMcpServer`. At capacity, expired entries go first and then the oldest, which can reset a caller's rate limit early.
 
@@ -221,9 +221,9 @@ A cancelled call settles when its handler does. A handler that ignores the signa
 
 The SDK validates tool input and prompt arguments once, including transforms, before the kernel runs. Calling `app.invokeTool` or `app.invokePrompt` directly validates the input itself.
 
-Both tool schemas are published as JSON Schema, so `createMcpServer` rejects any that cannot be represented. Input schemas may use transforms but not `z.custom`; output schemas may use neither. Use `z.json()` for arbitrary JSON.
+Both tool schemas are published as JSON Schema, so `createMcpServer` rejects any that cannot be represented. Input schemas may use transforms but not `z.custom`. Output schemas may transform a value only when they also describe the result, as a codec or `.transform(...).pipe(...)` does. Use `z.json()` for arbitrary JSON.
 
-When a tool declares `outputSchema`, successful results must include matching `structuredContent`. The kernel sends the parsed value: undeclared properties are removed and defaults are filled in, because clients reject results that differ from the published schema. It does not change `content`, so text produced by `jsonResult` still contains undeclared properties. Do not return data that the caller must not see.
+When a tool declares `outputSchema`, successful results must include matching `structuredContent`. The kernel sends the parsed value: undeclared properties are removed and defaults are filled in, because clients reject results that differ from the published schema. The JSON text that `jsonResult` adds is updated to match. Other `content` is sent unchanged, so do not put data there that the caller must not see.
 
 - `jsonResult` returns an object as both compact JSON text and structured content. Use JSON-compatible values. A `bigint` is readable in the text but cannot be sent as structured content, and in-memory tests do not reveal that because they skip serialization.
 - `textResult` returns plain text.

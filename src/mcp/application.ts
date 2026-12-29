@@ -60,7 +60,6 @@ import {
   McpConfigurationError,
   McpInputError,
   McpLifecycleError,
-  McpOutputError,
   McpTimeoutError,
 } from './errors.js';
 import { createManagedServer } from './managed-server.js';
@@ -70,6 +69,7 @@ import { McpRegistry } from './registry.js';
 import { mapToolError } from './results.js';
 import { registerSdkFeatures } from './sdk-adapter.js';
 import { createCacheKey } from './tool-cache.js';
+import { markParsedOutput, parseToolOutput } from './tool-output.js';
 
 const ABORT_EVENT_NAME = 'abort';
 const CONNECTION_CLOSED_REASON = 'connection-closed';
@@ -620,6 +620,7 @@ export class McpApplication<TContext> implements McpFeatureRuntime<TContext> {
     };
     this.rootController.signal.addEventListener(ABORT_EVENT_NAME, shutDown, { once: true });
     extra.mcpReq.signal.addEventListener(ABORT_EVENT_NAME, cancel, { once: true });
+    if (this.rootController.signal.aborted) shutDown();
     if (extra.mcpReq.signal.aborted) cancel();
     return {
       controller,
@@ -763,7 +764,7 @@ export class McpApplication<TContext> implements McpFeatureRuntime<TContext> {
     const cached =
       this.policyStore.readResult(cacheKey) ??
       (pending && (await this.awaitCachedResult(cacheKey, pending, request.signal)));
-    if (cached) return cached;
+    if (cached) return markParsedOutput(cached);
     const read = this.produceToolResult(feature, input, invocation, cacheKey);
     this.policyStore.trackRead(cacheKey, settledOrAborted(read, request.signal));
     return read;
@@ -808,7 +809,7 @@ export class McpApplication<TContext> implements McpFeatureRuntime<TContext> {
     const result = await this.runToolHandler(feature, input, invocation);
     if (invocation.request.signal.aborted) throw new McpCancellationError();
     if (isInputRequiredResult(result)) return result;
-    const output = this.validateToolOutput(feature, result);
+    const output = parseToolOutput(feature.outputSchema, result);
     const cachePolicy = feature.policy?.cache;
     if (cacheKey && cachePolicy && !output.isError) {
       this.policyStore.storeResult(cacheKey, cachePolicy, output, revision);
@@ -835,26 +836,6 @@ export class McpApplication<TContext> implements McpFeatureRuntime<TContext> {
     } finally {
       if (feature.policy?.invalidates?.length) this.policyStore.invalidate(feature.policy.invalidates);
     }
-  }
-
-  /**
-   * Checks successful structured output and reduces it to the declared schema. Error results are exempt.
-   *
-   * Clients reject undeclared properties and missing defaults, so the parsed value replaces the handler's.
-   * @param feature - Tool whose output schema applies.
-   * @param result - Handler result to check.
-   * @returns The result with schema-conforming structured content.
-   * @throws {McpOutputError} When structured content is missing or does not match the schema.
-   */
-  private validateToolOutput(
-    feature: Readonly<ToolDefinition<TContext>>,
-    result: Readonly<CallToolResult>
-  ): CallToolResult {
-    if (result.isError || !feature.outputSchema) return result;
-    if (!result.structuredContent) throw new McpOutputError();
-    const parsed = feature.outputSchema.safeParse(result.structuredContent);
-    if (!parsed.success) throw new McpOutputError({ cause: parsed.error });
-    return { ...result, structuredContent: parsed.data };
   }
 
   /**

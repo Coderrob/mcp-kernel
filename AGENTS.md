@@ -40,6 +40,7 @@ Keep README examples and the relevant guide consistent with public API changes. 
 | `src/mcp/sdk-adapter.ts`                           | Register features with the official MCP SDK                         |
 | `src/mcp/managed-server.ts`, `server-factory.ts`   | Detect server closing; adapt applications to SDK entry points       |
 | `src/mcp/policy-store.ts`, `expiring-map.ts`       | Cached results and rate-limit windows, private or shared            |
+| `src/mcp/tool-output.ts`                           | Parse structured output once and adapt its schema for the SDK       |
 | `src/mcp/tool-cache.ts`                            | Cache key derivation and JSON snapshots of cached results           |
 | `src/mcp/middleware.ts`, `results.ts`, `errors.ts` | Middleware composition, protocol results, error handling            |
 | `src/mcp/transports.ts`, `testing.ts`              | Transport factories and linked in-memory SDK test client            |

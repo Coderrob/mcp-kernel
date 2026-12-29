@@ -17,6 +17,8 @@ import { describe, expect, it } from 'vitest';
 
 import { createStderrLogger, LogLevel, noopLogger, redact } from './logger.js';
 
+const REDACTED = '[REDACTED]';
+
 describe('shared logger', () => {
   it('should recursively redact credentials and represent cycles safely', () => {
     const cyclic: Record<string, unknown> = { name: 'request' };
@@ -29,8 +31,8 @@ describe('shared logger', () => {
         cyclic,
       })
     ).toEqual({
-      authorization: '[REDACTED]',
-      nested: [{ apiKey: '[REDACTED]', safe: 'visible' }],
+      authorization: REDACTED,
+      nested: [{ apiKey: REDACTED, safe: 'visible' }],
       cyclic: { name: 'request', self: '[Circular]' },
     });
   });
@@ -58,13 +60,13 @@ describe('shared logger', () => {
       never: 'Invalid Date',
       url: 'https://example.com/path',
       failure: { name: 'Error', message: 'failed', cause: { name: 'Error', message: 'reason' } },
-      map: { clientSecret: '[REDACTED]' },
+      map: { clientSecret: REDACTED },
       set: [1],
     });
   });
 
   it.each(['credentials', 'passphrase', 'passwd', 'private_key', 'accessKey'])('should redact %s', (name) => {
-    expect(redact({ [name]: 'hidden' })).toEqual({ [name]: '[REDACTED]' });
+    expect(redact({ [name]: 'hidden' })).toEqual({ [name]: REDACTED });
   });
 
   it('should expose interchangeable injected and stderr logger contracts', () => {
@@ -96,5 +98,30 @@ describe('shared logger', () => {
     }).not.toThrow();
     expect(redact('plain')).toBe('plain');
     expect(redact(null)).toBeNull();
+  });
+
+  it('should bound the copies of objects that appear many times', () => {
+    let linked: Record<string, unknown> = { id: 0 };
+    for (let level = 0; level < 40; level += 1) linked = { left: linked, right: linked };
+    const text = JSON.stringify(redact(linked));
+    expect(text).toContain('[Repeated]');
+    expect(text.length).toBeLessThan(20_000);
+
+    const rows = Array.from({ length: 5_000 }, (_value, id) => ({ id }));
+    expect(redact(rows)).toEqual(rows);
+  });
+
+  it('should log maps whose keys are not text without losing entries', () => {
+    const bare: unknown = Object.create(null);
+    const map = new Map<unknown, unknown>([
+      [bare, 1],
+      [{ id: 2, token: 'hidden' }, 2],
+      ['password', 'hidden'],
+    ]);
+    expect(redact(map)).toEqual([
+      [{}, 1],
+      [{ id: 2, token: REDACTED }, 2],
+      ['password', REDACTED],
+    ]);
   });
 });
