@@ -6,7 +6,7 @@
 
 The normal application flow is:
 
-1. Define typed tools, resources, resource templates, or prompts with `createKit` or the `define*` helpers, and Zod schemas.
+1. Define typed tools, resources, resource templates, or prompts with `createMcpKit` or the `define*` helpers, and Zod schemas.
 2. Group features with `definePlugin`, optionally providing setup and disposal hooks.
 3. Call `createMcpServer` with an identity, plugins, and a `createContext` dependency factory.
 4. Start with `app.start(stdioTransport())` or a custom SDK transport, or pass `createServerFactory` to the SDK's `createMcpHandler` or `serveStdio` to serve protocol revision `2026-07-28` too. Handlers receive `input`, `context`, and `request` metadata, including cancellation, progress, answers to `inputRequired`, and an optional principal.
