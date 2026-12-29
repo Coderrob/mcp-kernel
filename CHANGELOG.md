@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-29
+
 ### Added
 
 - Added `createServerFactory`, which serves protocol revision `2026-07-28` through the SDK's `createMcpHandler` and `serveStdio`, and `app.startServer`, on which it is built.
@@ -127,7 +129,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Added middleware, lifecycle management, execution policies, deterministic manifests, stdio transport support, and an in-memory test client.
 - Added ESM, CommonJS, and bundled declaration outputs with npm package and downstream-consumer verification.
 
-[Unreleased]: https://github.com/Coderrob/mcp-kernel/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/Coderrob/mcp-kernel/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Coderrob/mcp-kernel/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Coderrob/mcp-kernel/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/Coderrob/mcp-kernel/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/Coderrob/mcp-kernel/releases/tag/v0.1.0
