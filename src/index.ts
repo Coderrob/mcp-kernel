@@ -20,6 +20,7 @@ export * from './mcp/middleware.js';
 export * from './mcp/policy-store.js';
 export * from './mcp/registry.js';
 export * from './mcp/results.js';
+export * from './mcp/server-factory.js';
 export * from './mcp/testing.js';
 export * from './mcp/transports.js';
 export * from './shared/constants/mcp-protocol.js';

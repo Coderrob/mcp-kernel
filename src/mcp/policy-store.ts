@@ -52,6 +52,7 @@ function validCapacity(value: number, optionName: string): number {
 class InMemoryPolicyStore implements McpPolicyStore {
   private readonly results: ExpiringMap<CacheEntry>;
   private readonly windows: ExpiringMap<RateLimitWindow>;
+  private readonly reads = new Map<string, Promise<void>>();
   private readonly tagRevisions = new Map<string, number>();
   private currentRevision = 0;
 
@@ -120,6 +121,29 @@ class InMemoryPolicyStore implements McpPolicyStore {
       /** Selects results that carry an invalidated tag. */ (entry) =>
         entry.tags.some(/** Matches one tag. */ (tag) => tags.includes(tag))
     );
+  }
+
+  /**
+   * Finds another call that is reading the same key.
+   * @param key - Cache key.
+   * @returns A promise that settles, without rejecting, when that call finishes.
+   */
+  pendingRead(key: string): Promise<void> | undefined {
+    return this.reads.get(key);
+  }
+
+  /**
+   * Records a read in progress until it settles or a newer one replaces it.
+   * @param key - Cache key.
+   * @param read - Handler execution, including storage of its result.
+   */
+  trackRead(key: string, read: Readonly<Promise<unknown>>): void {
+    /** Forgets this read unless a newer one took its place. */
+    const finish = (): void => {
+      if (this.reads.get(key) === settled) this.reads.delete(key);
+    };
+    const settled = read.then(finish, finish);
+    this.reads.set(key, settled);
   }
 
   /**

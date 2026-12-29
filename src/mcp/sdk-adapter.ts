@@ -12,7 +12,7 @@
  * You should have received a copy of the GNU General Public License
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
-import type { CallToolResult, ListResourcesResult } from '@modelcontextprotocol/server';
+import type { CallToolResult, InputRequiredResult, ListResourcesResult } from '@modelcontextprotocol/server';
 import {
   McpServer,
   ProtocolError,
@@ -238,6 +238,6 @@ function registerToolFeature<TContext>(
     /** Invokes the registered tool. */ async (
       input: Readonly<Record<string, unknown>>,
       ctx: Readonly<SdkRequestExtra>
-    ): Promise<CallToolResult> => runtime.invokeTool(compiled, input, ctx, true)
+    ): Promise<CallToolResult | InputRequiredResult> => runtime.invokeTool(compiled, input, ctx, true)
   );
 }

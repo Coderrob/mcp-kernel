@@ -9,8 +9,8 @@ The normal application flow is:
 1. Define typed tools, resources, resource templates, or prompts with the `define*` helpers and Zod schemas.
 2. Group features with `definePlugin`, optionally providing setup and disposal hooks.
 3. Call `createMcpServer` with an identity, plugins, and a `createContext` dependency factory.
-4. Start with `app.start(stdioTransport())` or a custom SDK transport. Handlers receive `input`, `context`, and `request` metadata, including cancellation and an optional principal.
-5. Stop with `app.stop()` to release application resources; a client disconnect does not do this. One application serves one connection. For integration tests, use `connectTestClient` and close the returned test connection.
+4. Start with `app.start(stdioTransport())` or a custom SDK transport, or pass `createServerFactory` to the SDK's `createMcpHandler` or `serveStdio` to serve protocol revision `2026-07-28` too. Handlers receive `input`, `context`, and `request` metadata, including cancellation, progress, answers to `inputRequired`, and an optional principal.
+5. The application stops itself when its connection closes; call `app.stop()` for other shutdown, such as signals. One application serves one connection. For integration tests, use `connectTestClient` and close the returned test connection.
 
 Copy a working example from [README.md](README.md) or [getting started](docs/getting-started.md), rather than inventing API signatures. Consumers import only `@coderrob/mcp-kernel`; the package supports ESM, CommonJS, and bundled declarations.
 
@@ -39,6 +39,7 @@ Keep README examples and the relevant guide consistent with public API changes. 
 | `src/mcp/definitions.ts`, `registry.ts`            | Typed feature/plugin builders, validation, deterministic manifests  |
 | `src/mcp/application.ts`                           | Lifecycle, dispatch, context ownership, and tool execution policies |
 | `src/mcp/sdk-adapter.ts`                           | Register features with the official MCP SDK                         |
+| `src/mcp/managed-server.ts`, `server-factory.ts`   | Detect server closing; adapt applications to SDK entry points       |
 | `src/mcp/policy-store.ts`, `expiring-map.ts`       | Cached results and rate-limit windows, private or shared            |
 | `src/mcp/tool-cache.ts`                            | Cache key derivation and JSON snapshots of cached results           |
 | `src/mcp/middleware.ts`, `results.ts`, `errors.ts` | Middleware composition, protocol results, error handling            |
@@ -84,11 +85,11 @@ On Windows, use `.venv/Scripts/python.exe` instead of `.venv/bin/python`. Previe
 
 Prioritize behavioral regressions and missing tests; leave formatting enforcement to CI.
 
-- Preserve lifecycle ownership: `undefined` is a valid context, stop is terminal and idempotent, and successfully initialized plugins dispose in reverse order. A plugin that throws during setup owns cleanup of its partially acquired resources.
-- Preserve single tool-input validation across the SDK boundary. SDK-validated tool inputs and prompt arguments must not run Zod transforms twice; direct application invocations must still validate input. Successful structured outputs must be sent as parsed by the declared output schema.
+- Preserve lifecycle ownership: `undefined` is a valid context, stop is terminal and idempotent, and successfully initialized plugins dispose in reverse order. Closing the SDK server, even one that never connected, must stop the application, and shutdown must wait for running handlers up to `shutdownTimeoutMs` before disposal. A plugin that throws during setup owns cleanup of its partially acquired resources.
+- Preserve single tool-input validation across the SDK boundary. SDK-validated tool inputs and prompt arguments must not run Zod transforms twice; direct application invocations must still validate input. Input replaced by middleware is already parsed and must not be parsed again. Successful structured outputs must be sent as parsed by the declared output schema.
 - Keep authorization before cached results and preserve principal isolation, including anonymous versus an authenticated ID literally named `anonymous`. Transport `authInfo.clientId` supplies identity and names an OAuth client application, not a user; scope checks do not authenticate tokens. Resources and prompts need authorization in middleware or handlers.
-- Cache only eligible read-only tools, invalidate tags whenever a writing handler settles (including failures and timeouts), never store a read that overlapped an invalidation, respect capacity limits, and count cache hits toward rate limits. These stores live in one process, private to an application or shared through `createPolicyStore`; they are not distributed guarantees, and `stop` must not clear a shared one.
-- Treat cancellation as cooperative: timeouts signal handlers but cannot forcibly stop JavaScript side effects. Preserve signal propagation and resource cleanup on startup, connection, and shutdown failures.
+- Cache only eligible read-only tools, invalidate tags whenever a writing handler settles (including failures and timeouts), never store a read that overlapped an invalidation, never cache a call that carries answers from the user, respect capacity limits, and count cache hits toward rate limits. Checking for an identical running read and registering a new one must happen without an intervening `await`. These stores live in one process, private to an application or shared through `createPolicyStore`; they are not distributed guarantees, and `stop` must not clear a shared one.
+- Treat cancellation as cooperative: timeouts signal handlers but cannot forcibly stop JavaScript side effects. Abort reasons are typed kernel errors that distinguish timeout, client cancellation, and shutdown. Preserve signal propagation and resource cleanup on startup, connection, and shutdown failures.
 - Keep unexpected errors from tools, resources, and prompts sanitized and typed error details caller-safe. Stdio stdout is reserved for protocol traffic; use stderr logging and keep secrets out of free-form messages.
 - Check public export/type compatibility and both built module formats when changing the package API.
 

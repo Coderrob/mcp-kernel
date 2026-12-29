@@ -32,6 +32,7 @@ const invocation: McpMiddlewareInvocation<object> = {
     signal: new AbortController().signal,
     startedAt: new Date(0),
     principal: { id: 'caller', scopes: [] },
+    reportProgress: () => Promise.resolve(),
   },
 };
 

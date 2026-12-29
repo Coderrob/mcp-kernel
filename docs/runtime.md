@@ -6,27 +6,76 @@ This guide describes what happens while an application runs: who the caller is, 
 
 `createMcpServer` validates the server identity, names, and tool policies. `start` then creates the application context, runs plugin `setup` hooks in declaration order, registers features with the SDK, and connects the transport. The context may be `undefined` for an application without dependencies.
 
-`stop` aborts the application signal, closes the SDK server, disposes initialized plugins in reverse order, and disposes the context. It is idempotent and final; create another application to restart.
+`stop` aborts the application signal, waits for running handlers, closes the SDK server, disposes initialized plugins in reverse order, and disposes the context. It is idempotent and final; create another application to restart.
 
 Three behaviors need attention in your application:
 
-- **A client disconnect does not stop the application.** The state stays `running`, and plugins and context stay allocated until you call `stop`. [Transports](transports.md) shows where to call it.
-- **`stop` does not wait for running handlers.** It signals them and proceeds to disposal, so a handler must stop using application dependencies once `request.signal` aborts.
+- **The application stops when its connection closes.** You need to call `stop` only for shutdown that your process starts, such as on a termination signal.
+- **Shutdown waits for handlers, but not forever.** After `shutdownTimeoutMs`, 5 seconds by default, disposal proceeds and the kernel logs a warning. Stop using application dependencies once `request.signal` aborts. Set the option to `0` to skip the wait. A handler that awaits `stop` waits for itself until this limit.
 - **A plugin that throws from `setup` cleans up after itself.** The kernel disposes only plugins whose setup finished.
 
 ## Request metadata
 
 Every handler receives `input`, `context`, and `request`. `request` contains:
 
-| Field                            | Meaning                                                                                                       |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `id`                             | JSON-RPC request ID. Clients choose it, often counting from zero, so it is unique only within one connection. |
-| `feature`, `plugin`, `transport` | Names of the invoked feature, its plugin, and the transport.                                                  |
-| `startedAt`                      | Time at which the kernel accepted the request.                                                                |
-| `signal`                         | Aborts on client cancellation, timeout, or shutdown. The abort reason does not say which.                     |
-| `principal`                      | Authenticated caller, or `undefined`.                                                                         |
+| Field                            | Meaning                                                                                                           |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `id`                             | JSON-RPC request ID. Clients choose it, often counting from zero, so it is unique only within one connection.     |
+| `feature`, `plugin`, `transport` | Names of the invoked feature, its plugin, and the transport.                                                      |
+| `startedAt`                      | Time at which the kernel accepted the request.                                                                    |
+| `signal`                         | Aborts on client cancellation, timeout, or shutdown. See [Timeouts and cancellation](#timeouts-and-cancellation). |
+| `principal`                      | Authenticated caller, or `undefined`.                                                                             |
+| `reportProgress`                 | Sends a progress update to the client.                                                                            |
+| `inputResponses`, `requestState` | The client's answers to an earlier request for input, and the state you attached to it.                           |
 
-Handlers do not receive the SDK's own request context, so progress notifications, elicitation, and sampling are not available through the kernel.
+### Report progress
+
+```typescript
+handler: async ({ input, request }) => {
+  for (const [index, file] of input.files.entries()) {
+    await processFile(file, request.signal);
+    await request.reportProgress({ progress: index + 1, total: input.files.length });
+  }
+  return textResult('Done');
+},
+```
+
+`progress` must increase with each update. Updates are sent only when the client asked for them, and a delivery failure is logged rather than thrown, so handlers can always call `reportProgress`.
+
+### Ask the user for input
+
+A tool, resource, or prompt handler can return the SDK's `inputRequired` result instead of an answer. The client asks the user, and the SDK then calls the handler again with the responses:
+
+```typescript
+import { acceptedContent, inputRequired } from '@modelcontextprotocol/server';
+
+const confirmation = z.object({ confirm: z.boolean() });
+
+const deleteRecord = defineTool<AppContext>()({
+  name: 'delete_record',
+  description: 'Delete a record after confirmation.',
+  inputSchema: z.object({ id: z.string() }),
+  handler: async ({ input, context, request }) => {
+    const answer = acceptedContent(request.inputResponses, 'confirm', confirmation);
+    if (!answer) {
+      return inputRequired({
+        inputRequests: {
+          confirm: inputRequired.elicit({ message: `Delete ${input.id}?`, requestedSchema: confirmation }),
+        },
+      });
+    }
+    if (!answer.confirm) return textResult('Kept the record.');
+    await context.records.delete(input.id);
+    return textResult('Deleted the record.');
+  },
+});
+```
+
+- The handler starts from the beginning on each round, so do not change anything before the answer arrives. Each round passes through middleware and counts toward rate limits and timeouts separately.
+- `acceptedContent` also returns `undefined` when the user declines or the answer is invalid. This example then asks again; use the SDK's `inputResponse` to treat a refusal differently.
+- Pass `requestState` to carry a string between rounds. It and the answers come back through the client, so never trust them for authorization without your own integrity check.
+- Calls that carry answers bypass the cache.
+- The client must support the kind of input requested. Over HTTP, earlier protocol revisions also need [sessions](transports.md#with-sessions).
 
 ## Caller identity
 
@@ -90,7 +139,8 @@ Keep these rules in mind:
 
 - `next()` runs the rest of the chain and returns its result. Call it once per invocation.
 - Middleware may throw, change `request.principal`, or return without calling `next`. Skipping `next` also skips every tool policy, including `requiredScopes`.
-- Assigning a new `invocation.input` does not change what the handler receives.
+- Assign `invocation.input` before calling `next` to replace what the handler receives. Input has already been validated and transformed, and a replacement is not validated again, so keep the same shape.
+- The chain runs once for each round when a handler asks the user for input.
 - Middleware does not run for requests the SDK rejects first, such as unknown tools or invalid arguments, or for `tools/list` and `prompts/list`. Listing is not filtered by scope.
 - A template's lister runs through middleware with the same `resource-template` kind as a read.
 
@@ -128,7 +178,7 @@ Policies apply in a fixed order: scopes, rate limit, cache lookup, handler, outp
 - **Transformed inputs** are supported when they contain JSON values, `Date`, `URL`, or `bigint`. A call whose input contains anything else, such as a `Map` or class instance, runs without the cache.
 - **Results** are stored as JSON copies, so changing a returned result never affects later hits. A result that JSON cannot represent is not cached.
 - **Invalidation** happens whenever the writing handler settles, even after an error, cancellation, or timeout, because it may already have changed data. A read that was running at that moment is not cached.
-- **Concurrent misses** are not combined: each identical call runs the handler until one result is stored.
+- **Identical simultaneous calls** share one handler run: later callers wait for the first and use its cached result. If it fails, is cancelled, or cannot be cached, each waiting caller runs the handler itself.
 
 Do not cache results that depend on scopes or attributes that can change under one principal ID.
 
@@ -154,6 +204,16 @@ A store does not coordinate several processes. Enforce abuse limits across proce
 ### Timeouts and cancellation
 
 A timeout fails the call and aborts `request.signal`, but JavaScript cannot be stopped from outside. Pass the signal to `fetch` and other cancellable work, and check it before side effects. A timed-out write may still complete.
+
+When the signal aborts, `request.signal.reason` says why:
+
+| Reason                 | Cause                                                      |
+| ---------------------- | ---------------------------------------------------------- |
+| `McpTimeoutError`      | The timeout elapsed.                                       |
+| `McpCancellationError` | The client cancelled the request.                          |
+| `McpLifecycleError`    | The application is stopping, or the connection has closed. |
+
+APIs such as `fetch` reject with this reason, so check for these types rather than an error named `AbortError`.
 
 A cancelled call settles when its handler does. A handler that ignores the signal, and has no timeout, keeps the call open.
 

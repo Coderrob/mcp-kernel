@@ -35,18 +35,19 @@ Only the package root is a supported consumer boundary. Internal source paths ar
 
 ## Runtime components
 
-| Component                                                                                                                                                                 | Responsibility                                                                                          |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| [`definitions.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/definitions.ts)                                                                               | Preserve schema inference and create immutable tool, resource, prompt, and plugin definitions.          |
-| [`registry.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/registry.ts)                                                                                     | Validate composition, detect collisions, compile ordered features, and produce deterministic manifests. |
-| [`sdk-adapter.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/sdk-adapter.ts)                                                                               | Translate compiled features into MCP SDK v2 registration calls.                                         |
-| [`application.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/application.ts)                                                                               | Own state, context, startup, shutdown, dispatch, and cancellation, and apply tool policies.             |
-| [`middleware.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/middleware.ts)                                                                                 | Compose cross-cutting behavior around feature execution.                                                |
-| [`policy-store.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/policy-store.ts)                                                                             | Hold cached results and rate-limit windows, privately or shared between applications.                   |
-| [`tool-cache.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/tool-cache.ts)                                                                                 | Derive cache keys from parsed input and copy results into their cached JSON form.                       |
-| [`results.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/results.ts) and [`errors.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/errors.ts) | Create protocol results and map safe application failures.                                              |
-| [`transports.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/transports.ts)                                                                                 | Create named transport factories, including stdio.                                                      |
-| [`testing.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/testing.ts)                                                                                       | Connect an official SDK client and server over linked in-memory transports.                             |
+| Component                                                                                                                                                                                               | Responsibility                                                                                          |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| [`definitions.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/definitions.ts)                                                                                                             | Preserve schema inference and create immutable tool, resource, prompt, and plugin definitions.          |
+| [`registry.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/registry.ts)                                                                                                                   | Validate composition, detect collisions, compile ordered features, and produce deterministic manifests. |
+| [`sdk-adapter.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/sdk-adapter.ts)                                                                                                             | Translate compiled features into MCP SDK v2 registration calls.                                         |
+| [`application.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/application.ts)                                                                                                             | Own state, context, startup, shutdown, dispatch, and cancellation, and apply tool policies.             |
+| [`middleware.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/middleware.ts)                                                                                                               | Compose cross-cutting behavior around feature execution.                                                |
+| [`policy-store.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/policy-store.ts)                                                                                                           | Hold cached results and rate-limit windows, privately or shared between applications.                   |
+| [`tool-cache.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/tool-cache.ts)                                                                                                               | Derive cache keys from parsed input and copy results into their cached JSON form.                       |
+| [`results.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/results.ts) and [`errors.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/errors.ts)                               | Create protocol results and map safe application failures.                                              |
+| [`managed-server.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/managed-server.ts) and [`server-factory.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/server-factory.ts) | Detect when an SDK server closes and adapt applications to the SDK's server-factory entry points.       |
+| [`transports.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/transports.ts)                                                                                                               | Create named transport factories, including stdio.                                                      |
+| [`testing.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/testing.ts)                                                                                                                     | Connect an official SDK client and server over linked in-memory transports.                             |
 
 Production modules import internal symbols from the file that defines them. The only production re-export surface is [`src/index.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/index.ts).
 
@@ -80,7 +81,7 @@ created -> starting -> running -> stopping -> stopped
 3. create the SDK server and register compiled features; and
 4. create and connect the selected transport.
 
-`stop` aborts the application signal, closes the SDK server, disposes successfully initialized plugins in reverse order, disposes the application context, and clears its private policy state; a shared policy store is left intact. It is idempotent and terminal; restarting requires a new application instance. It does not wait for running handlers, and a client disconnect does not trigger it.
+`stop` aborts the application signal, waits up to `shutdownTimeoutMs` for running handlers, closes the SDK server, disposes successfully initialized plugins in reverse order, disposes the application context, and clears its private policy state; a shared policy store is left intact. It is idempotent and terminal; restarting requires a new application instance. The application calls it when the SDK server closes, for example after a client disconnects.
 
 Cleanup follows acquisition ownership:
 
@@ -95,15 +96,15 @@ A call to `stop` during startup aborts the root signal and waits for startup cle
 
 ## Request execution
 
-For every feature, the application combines the root application signal with the SDK request signal and builds request metadata containing the request ID, plugin, feature, transport, start time, cancellation signal, and optional principal. In SDK v2, request ID and cancellation come from `ServerContext.mcpReq`; HTTP authentication metadata comes from `ServerContext.http.authInfo`.
+For every feature, the application combines the root application signal with the SDK request signal and builds request metadata containing the request ID, plugin, feature, transport, start time, cancellation signal, optional principal, progress reporting, and any answers to an earlier request for input. In SDK v2, request ID and cancellation come from `ServerContext.mcpReq`; HTTP authentication metadata comes from `ServerContext.http.authInfo`.
 
-Middleware wraps the terminal feature path in declaration order: the first declared middleware is outermost. Middleware may observe, delegate, replace the result, or short-circuit. A short-circuit does not enter tool policies or the feature handler, so authorization that must cover every feature belongs in middleware or the handler.
+Middleware wraps the terminal feature path in declaration order: the first declared middleware is outermost. Middleware may observe, delegate, replace the input or result, or short-circuit. A short-circuit does not enter tool policies or the feature handler, so authorization that must cover every feature belongs in middleware or the handler.
 
 The terminal path for a tool runs in this order:
 
 1. require every configured scope;
 2. count and enforce the per-principal rate limit;
-3. return an eligible cached result;
+3. return an eligible cached result, waiting for an identical read already in progress;
 4. invoke the handler;
 5. invalidate the tool's declared tags, whatever the outcome;
 6. reject work cancelled during the handler;
@@ -124,7 +125,7 @@ For stdio servers, stdout belongs exclusively to JSON-RPC. `createStderrLogger` 
 
 `stdioTransport` provides the packaged stdio boundary. `defineTransport` accepts a factory for another official SDK transport and records a stable transport name in request metadata. The application owns each created transport through the SDK server lifecycle.
 
-Each application holds one SDK server and one transport, so it serves one connection. This design keeps lifecycle and policy state simple, but it differs from the factory-based SDK entry points `serveStdio` and `createMcpHandler`, which are required for protocol revision `2026-07-28`. [Transports](transports.md) describes the consequences for HTTP and client compatibility.
+Each application holds one SDK server, so it serves one connection. The SDK entry points `serveStdio` and `createMcpHandler`, which are required for protocol revision `2026-07-28`, connect servers themselves. `createServerFactory` starts a new application for each server they request and stops it when that server closes. [Transports](transports.md) compares the options.
 
 For HTTP transports, verified authentication metadata populates SDK `ServerContext.http.authInfo`. The kernel trusts that metadata and does not authenticate credentials itself. It copies `clientId`, scopes, and extra attributes into the request principal used by tool policies. The client ID identifies an application rather than a user; see [Caller identity](runtime.md#caller-identity).
 

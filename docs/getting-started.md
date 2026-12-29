@@ -65,13 +65,14 @@ import { createGreetingApp } from './greeting.js';
 const app = createGreetingApp();
 await app.start(stdioTransport());
 
-process.stdin.once('end', () => void app.stop('client-disconnected'));
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.once(signal, () => void app.stop(signal));
 }
 ```
 
-`stop` closes the SDK server and disposes initialized plugins and the application context. The kernel does not call it when the client disconnects, so the entry point listens for the end of stdin as well as termination signals. Stopping is final: create another application instance to restart.
+`stop` lets running handlers finish, closes the SDK server, and disposes initialized plugins and the application context. The kernel calls it when the client disconnects; the entry point adds termination signals. Stopping is final: create another application instance to restart.
+
+This server supports protocol revision `2025-11-25` and earlier. [Transports](transports.md#serve-stdio) shows how to support `2026-07-28` too.
 
 Stdio reserves stdout for MCP messages. Send logs to stderr with `createStderrLogger`, and keep secrets out of free-form log messages. To serve HTTP instead, see [Transports](transports.md#serve-http).
 

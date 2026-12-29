@@ -18,6 +18,28 @@ import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { McpTransportName } from '../shared/constants/mcp-protocol.js';
 import type { McpTransportFactory } from '../types/mcp.js';
 
+const INPUT_END_EVENT_NAME = 'end';
+
+/** Stdio transport that closes when the client closes stdin, which older supported SDK releases do not do. */
+class ClosingStdioTransport extends StdioServerTransport {
+  /** Closes the transport after the client disconnects. */
+  private readonly handleInputEnd = (): void => {
+    void this.close();
+  };
+
+  /** Starts reading messages and watching for the end of stdin. */
+  override async start(): Promise<void> {
+    await super.start();
+    process.stdin.once(INPUT_END_EVENT_NAME, this.handleInputEnd);
+  }
+
+  /** Stops watching stdin and closes the transport. */
+  override async close(): Promise<void> {
+    process.stdin.off(INPUT_END_EVENT_NAME, this.handleInputEnd);
+    await super.close();
+  }
+}
+
 /**
  * Creates an immutable transport factory.
  * @param name - Transport name exposed in request metadata and logs.
@@ -35,6 +57,6 @@ export function defineTransport(name: string, create: () => Transport): McpTrans
 export function stdioTransport(): McpTransportFactory {
   return defineTransport(
     McpTransportName.STDIO,
-    /** Creates the transport instance. */ () => new StdioServerTransport()
+    /** Creates the transport instance. */ () => new ClosingStdioTransport()
   );
 }

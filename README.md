@@ -53,7 +53,6 @@ const app = createMcpServer<AppContext>({
 });
 
 await app.start(stdioTransport());
-process.stdin.once('end', () => void app.stop('client-disconnected'));
 ```
 
 [Getting started](docs/getting-started.md) turns this into a complete project with signal handling and a protocol test.
@@ -62,9 +61,9 @@ process.stdin.once('end', () => void app.stop('client-disconnected'));
 
 | Topic             | What to know                                                                                                                                                                                                  |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Protocol revision | Servers support MCP revision `2025-11-25` and earlier supported revisions, but not yet `2026-07-28`. See [protocol revisions](docs/transports.md#protocol-revisions).                                         |
+| Protocol revision | `app.start` serves MCP revision `2025-11-25` and earlier supported revisions. Use `createServerFactory` to serve `2026-07-28` as well. See [protocol revisions](docs/transports.md#protocol-revisions).       |
 | Connections       | One application serves one connection. HTTP servers create an application per request or per session. See [Serve HTTP](docs/transports.md#serve-http).                                                        |
-| Shutdown          | A client disconnect does not stop the application. Call `app.stop()` to dispose plugins and context.                                                                                                          |
+| Shutdown          | The application stops when its connection closes. Call `app.stop()` on termination signals to dispose plugins and context.                                                                                    |
 | Identity          | Your application verifies tokens. The principal ID is the OAuth client ID, which users of the same client share. See [Caller identity](docs/runtime.md#caller-identity) before caching user-specific results. |
 | Authorization     | `requiredScopes` protects tools only, and always fails over stdio. Protect resources and prompts in [middleware](docs/runtime.md#middleware).                                                                 |
 | Cache and limits  | State lives in one process. HTTP servers must share a `policyStore` for it to outlast a request. See [Capacity and scale](docs/runtime.md#capacity-and-scale).                                                |
@@ -74,7 +73,7 @@ process.stdin.once('end', () => void app.stop('client-disconnected'));
 
 - [Getting started](docs/getting-started.md) builds and tests a server, then adds resources and prompts.
 - [Transports](docs/transports.md) covers stdio, HTTP, sessions, disconnects, and protocol revisions.
-- [Runtime and policies](docs/runtime.md) covers identity, middleware, tool policies, output, errors, and logging.
+- [Runtime and policies](docs/runtime.md) covers progress, user input, identity, middleware, tool policies, output, errors, and logging.
 - [Architecture](docs/architecture.md) explains the SDK boundary, feature compilation, and cleanup ownership.
 - [Development](docs/development.md) covers verification, documentation builds, and releases.
 

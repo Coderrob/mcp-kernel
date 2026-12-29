@@ -13,7 +13,24 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
+import type { CallToolResult, InputRequiredResult, McpServerFactory } from '@modelcontextprotocol/server';
+
+import type { McpApplication } from '../mcp/application.js';
+import type { McpTestConnection } from './mcp.js';
+
 /** Application context shared by MCP application unit-test fixtures. */
 export interface IMcpApplicationTestContext {
   readonly prefix: string;
+}
+
+/** Connected application that exposes one cached read. */
+export interface ICachedReadFixture {
+  readonly connection: McpTestConnection;
+  readonly call: (signal?: AbortSignal) => Promise<CallToolResult | InputRequiredResult>;
+}
+
+/** Server factory and the applications it has created. */
+export interface IFactoryFixture {
+  readonly applications: McpApplication<object>[];
+  readonly factory: McpServerFactory;
 }

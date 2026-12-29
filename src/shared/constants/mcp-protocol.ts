@@ -31,6 +31,9 @@ export const DEFAULT_MCP_RATE_LIMIT_CAPACITY = 10_000;
 /** Longest supported timeout. Node.js timers overflow above this signed 32-bit limit and fire immediately. */
 export const MAX_MCP_TIMEOUT_MS = 2_147_483_647;
 
+/** Default time that shutdown waits for running handlers before disposing plugins and context. */
+export const DEFAULT_MCP_SHUTDOWN_TIMEOUT_MS = 5_000;
+
 /** MCP content block kinds emitted by the kernel result helpers. */
 export enum McpContentType {
   TEXT = 'text',
@@ -51,6 +54,7 @@ export enum McpJsonSchemaReferenceStrategy {
 
 /** Built-in transport names exposed in request metadata and diagnostics. */
 export enum McpTransportName {
+  HTTP = 'http',
   STDIO = 'stdio',
   IN_MEMORY = 'in-memory',
 }

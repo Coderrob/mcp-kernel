@@ -12,7 +12,7 @@
  * You should have received a copy of the GNU General Public License
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
-import type { CallToolResult, GetPromptResult } from '@modelcontextprotocol/server';
+import type { CallToolResult, GetPromptResult, InputRequiredResult } from '@modelcontextprotocol/server';
 import type { z } from 'zod';
 
 import { McpFeatureKind } from '../shared/constants/mcp-protocol.js';
@@ -32,7 +32,9 @@ type ToolDefinitionInput<TContext, TInputSchema extends z.ZodObject<z.ZodRawShap
   'kind' | 'inputSchema' | 'handler'
 > & {
   inputSchema: TInputSchema;
-  handler(invocation: McpInvocation<z.output<TInputSchema>, TContext>): MaybePromise<CallToolResult>;
+  handler(
+    invocation: McpInvocation<z.output<TInputSchema>, TContext>
+  ): MaybePromise<CallToolResult | InputRequiredResult>;
 };
 
 type PromptDefinitionInput<TContext, TArgsShape extends McpPromptArgsShape> = Omit<
@@ -40,7 +42,9 @@ type PromptDefinitionInput<TContext, TArgsShape extends McpPromptArgsShape> = Om
   'kind' | 'argsSchema' | 'handler'
 > & {
   argsSchema: z.ZodObject<TArgsShape>;
-  handler(invocation: McpInvocation<z.output<z.ZodObject<TArgsShape>>, TContext>): MaybePromise<GetPromptResult>;
+  handler(
+    invocation: McpInvocation<z.output<z.ZodObject<TArgsShape>>, TContext>
+  ): MaybePromise<GetPromptResult | InputRequiredResult>;
 };
 
 /**

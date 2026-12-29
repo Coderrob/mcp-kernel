@@ -2,18 +2,26 @@
 
 An application owns one SDK server connected to one transport. Choose how to create and stop applications based on the transport:
 
-| Transport             | Applications to create | When to call `stop`                         |
-| --------------------- | ---------------------- | ------------------------------------------- |
-| Stdio                 | One per process        | When stdin ends, and on termination signals |
-| HTTP without sessions | One per request        | After producing the response                |
-| HTTP with sessions    | One per session        | When the session closes or expires          |
-| In-memory tests       | One per test           | `connection.close()` does it                |
+| Transport             | Applications to create | How it stops                                     |
+| --------------------- | ---------------------- | ------------------------------------------------ |
+| Stdio                 | One per process        | When stdin ends; call `stop` on a process signal |
+| HTTP without sessions | One per request        | When the SDK closes the request                  |
+| HTTP with sessions    | One per session        | When its transport closes; you expire idle ones  |
+| In-memory tests       | One per test           | `connection.close()`                             |
 
-The kernel never stops an application because a client disconnected. Until you call `stop`, plugins and context are not disposed.
+An application stops itself when its connection closes, which disposes its plugins and context. `stop` remains available for shutdown that your process starts.
 
 ## Protocol revisions
 
-Kernel servers answer the `initialize` handshake used by protocol revision `2025-11-25` and earlier supported revisions. They do not offer revision `2026-07-28`. The SDK serves that revision through `serveStdio` and `createMcpHandler`, which build servers from a factory, and the kernel does not yet expose one. Clients that negotiate fall back to an earlier revision; a client pinned to `2026-07-28` cannot connect.
+How you start an application decides which protocol revisions it serves:
+
+| Entry point                                          | Revisions                                            |
+| ---------------------------------------------------- | ---------------------------------------------------- |
+| `app.start(transport)`                               | `2025-11-25` and earlier supported revisions         |
+| `createServerFactory` with `createMcpHandler` (HTTP) | `2026-07-28`, and earlier revisions without sessions |
+| `createServerFactory` with `serveStdio` (stdio)      | `2026-07-28`, and earlier revisions                  |
+
+`createServerFactory` adapts your application to these SDK entry points. Its callback must return a new, unstarted application each time, because the SDK requests one server for each HTTP request or stdio connection. A client pinned to `2026-07-28` cannot connect to an application started with `app.start`; clients that negotiate fall back to an earlier revision.
 
 ## Serve stdio
 
@@ -26,19 +34,37 @@ import { createGreetingApp } from './greeting.js';
 const app = createGreetingApp();
 await app.start(stdioTransport());
 
-process.stdin.once('end', () => void app.stop('client-disconnected'));
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.once(signal, () => void app.stop(signal));
 }
 ```
 
-The `end` listener matters: without it, an open timer or connection pool can keep the process alive after the client has gone, and disposal hooks never run. Write logs to stderr, because stdout carries protocol messages.
+To serve revision `2026-07-28` as well, let the SDK choose the revision for each connection:
 
-Stdio has no authentication, so requests have no principal and tools with `requiredScopes` always fail. The operating system user who starts the process is the security boundary.
+```typescript
+// src/server.ts
+import { createServerFactory, stdioTransport } from '@coderrob/mcp-kernel';
+import { serveStdio } from '@modelcontextprotocol/server/stdio';
+
+import { createGreetingApp } from './greeting.js';
+
+const server = serveStdio(
+  createServerFactory(() => createGreetingApp()),
+  { transport: stdioTransport().create() }
+);
+
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  process.once(signal, () => void server.close());
+}
+```
+
+Passing the kernel's transport makes the connection close when stdin ends on every supported SDK version; early 2.x releases do not do that themselves. The SDK may create an extra application to answer a discovery request and then close it.
+
+Write logs to stderr, because stdout carries protocol messages.
 
 ## Serve HTTP
 
-These examples use the SDK's Web Standard transport, which turns a `Request` into a `Response`. Connect the function to your HTTP framework, and before calling it:
+These examples turn a Web Standard `Request` into a `Response`. Connect the function to your HTTP framework, and before calling it:
 
 - verify the bearer token and pass the result as `authInfo`; and
 - validate the `Host` and `Origin` headers. The SDK exports `hostHeaderValidationResponse` and `originValidationResponse` for this.
@@ -47,39 +73,33 @@ These examples use the SDK's Web Standard transport, which turns a `Request` int
 
 ### Without sessions
 
-Create an application for each request. This is the simplest option and works behind a load balancer.
+Create an application for each request. This is the simplest option, works behind a load balancer, and serves every supported protocol revision.
 
 ```typescript
-import { createPolicyStore, defineTransport } from '@coderrob/mcp-kernel';
-import { WebStandardStreamableHTTPServerTransport, type AuthInfo } from '@modelcontextprotocol/server';
+import { createPolicyStore, createServerFactory } from '@coderrob/mcp-kernel';
+import { createMcpHandler, type AuthInfo } from '@modelcontextprotocol/server';
 
 import { createGreetingApp } from './greeting.js';
 
 const policyStore = createPolicyStore();
+const handler = createMcpHandler(createServerFactory(() => createGreetingApp({ policyStore })));
 
 export async function handleMcpRequest(request: Request, authInfo?: AuthInfo): Promise<Response> {
-  const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
-  const app = createGreetingApp({ policyStore });
-  await app.start(defineTransport('http', () => transport));
-  try {
-    return await transport.handleRequest(request, { authInfo });
-  } finally {
-    await app.stop('request-complete');
-  }
+  return handler.fetch(request, { authInfo });
 }
 ```
 
-`enableJsonResponse` completes the response before the application stops. Without it, the transport returns a stream that `stop` would cut off.
+The application stops after the response is complete, including a streamed one. Call `handler.close()` when the process shuts down.
 
 The shared `policyStore` keeps cached results and rate-limit windows between requests. Without it, every request starts with an empty cache and no rate-limit history, so those policies have no effect. See [Capacity and scale](runtime.md#capacity-and-scale) for what a store may be shared between.
 
 Create expensive clients once per process and return them from `createContext`, and do not close them in `disposeContext`.
 
-Use a current SDK 2.x release. It rejects reuse of one stateless transport for several requests; early 2.x releases allowed that reuse, and concurrent clients could receive each other's responses.
+Clients on earlier revisions cannot answer [requests for input](runtime.md#ask-the-user-for-input) without a session, because their answer arrives as a separate request. Use sessions if those clients need it.
 
 ### With sessions
 
-Create an application for each session and route later requests by session ID. Cache and rate-limit state then lasts for the session. Pass a shared `policyStore`, as above, to apply it across sessions; otherwise a client can reset its rate limit by opening a new one.
+Sessions apply only to revision `2025-11-25` and earlier. Create an application for each session and route later requests by session ID. Cache and rate-limit state then lasts for the session. Pass a shared `policyStore`, as above, to apply it across sessions; otherwise a client can reset its rate limit by opening a new one.
 
 ```typescript
 import { randomUUID } from 'node:crypto';
@@ -102,10 +122,7 @@ async function openSession(owner: string | undefined): Promise<Session> {
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: () => randomUUID(),
     onsessioninitialized: (id) => void sessions.set(id, session),
-    onsessionclosed: async (id) => {
-      sessions.delete(id);
-      await app.stop('session-closed');
-    },
+    onsessionclosed: (id) => void sessions.delete(id),
   });
   const session: Session = { owner, transport, close: () => app.stop('session-rejected') };
   await app.start(defineTransport('http', () => transport));
@@ -131,4 +148,4 @@ The owner check prevents one client from using another's session ID. If several 
 
 ## Use another transport
 
-`defineTransport(name, create)` wraps any SDK `Transport`. The name appears in request metadata and logs. The kernel calls `create` once, after plugin setup, and closes the transport on `stop`.
+`defineTransport(name, create)` wraps any SDK `Transport`. The name appears in request metadata and logs. The kernel calls `create` once, after plugin setup, and closes the transport on `stop`. The transport must call its `onclose` callback when the connection ends, as SDK transports do, so that the application can stop.

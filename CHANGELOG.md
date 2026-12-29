@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- Added `createServerFactory`, which serves protocol revision `2026-07-28` through the SDK's `createMcpHandler` and `serveStdio`, and `app.startServer`, on which it is built.
+- Added `request.reportProgress`, which sends progress updates when the client asks for them.
+- Handlers can return the SDK's `inputRequired` result to ask the user for input, and read the answers from `request.inputResponses` and `request.requestState`.
+- Added `shutdownTimeoutMs`, the time shutdown waits for running handlers.
 - Added a transports guide covering stdio shutdown, HTTP with and without sessions, and supported protocol revisions.
 - Exported `MAX_MCP_TIMEOUT_MS`, the longest supported timeout, and `UNEXPECTED_ERROR_MESSAGE`, the text returned for sanitized failures.
 - Added a Dependabot configuration that combines all ecosystems in one pull request, with a 12-day cooldown.
@@ -17,6 +21,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- The application stops itself when its connection closes. `stdioTransport()` closes when stdin ends, on every supported SDK version.
+- `stop` waits up to 5 seconds for running handlers before disposing plugins and context. Set `shutdownTimeoutMs: 0` for the previous behavior.
+- `request.signal.reason` is now an `McpTimeoutError`, `McpCancellationError`, or `McpLifecycleError` instead of an `AbortError`. Update handlers that check for `AbortError`.
+- Middleware can replace a handler's input by assigning `invocation.input`, which previously had no effect.
+- Simultaneous identical calls to a cached tool run the handler once.
+- The `invokeTool`, `invokeResource`, `invokeResourceTemplate`, and `invokePrompt` methods may return an `InputRequiredResult`. Hand-written `McpRequestContext` values must include `reportProgress`.
 - Reject malformed, duplicate, or equivalent resource URIs, and tool schemas that JSON Schema cannot represent, when the application is created instead of at startup or during `tools/list`.
 - Send structured output as parsed by `outputSchema`, removing undeclared properties and filling defaults that clients would otherwise reject.
 - `jsonResult` and `errorResult` write compact JSON text.
