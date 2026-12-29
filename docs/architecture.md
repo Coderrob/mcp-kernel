@@ -111,7 +111,7 @@ The terminal path for a tool, which starts at the scope check, runs in this orde
 
 1. require every configured scope;
 2. count and enforce the per-principal rate limit;
-3. return an eligible cached result, waiting for an identical read already in progress;
+3. return an eligible cached result, waiting on a miss for an identical read already in progress;
 4. invoke the handler;
 5. invalidate the tool's declared tags, whatever the outcome;
 6. reject work cancelled during the handler;

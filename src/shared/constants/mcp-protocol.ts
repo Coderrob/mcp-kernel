@@ -34,6 +34,9 @@ export const MAX_MCP_TIMEOUT_MS = 2_147_483_647;
 /** Default time that shutdown waits for running handlers before disposing plugins and context. */
 export const DEFAULT_MCP_SHUTDOWN_TIMEOUT_MS = 5_000;
 
+/** Longest wait for one policy store operation, so that a stalled store cannot hold up tool calls. */
+export const MCP_POLICY_STORE_TIMEOUT_MS = 2_000;
+
 /** MCP content block kinds emitted by the kernel result helpers. */
 export enum McpContentType {
   TEXT = 'text',

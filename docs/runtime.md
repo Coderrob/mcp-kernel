@@ -195,7 +195,7 @@ createMcpServer({
 });
 ```
 
-Share a store only between applications built from the same definitions and an equivalent context. Entries are separated by server name, tool, and principal, but cache tags apply to the whole store. Stopping an application leaves a shared store intact; call `policyStore.clear()` to empty it, for example after changing data outside your tools. Reads that are still running are then not cached.
+Share a store only between applications built from the same definitions and an equivalent context. Cached results are separated by server name and version, tool, and principal, but cache tags apply to the whole store. Stopping an application leaves a shared store intact; call `policyStore.clear()` to empty it, for example after changing data outside your tools. Reads that are still running are then not cached.
 
 `cacheCapacity` defaults to 1,000 and `rateLimitCapacity` to 10,000; both accept positive integers. Set them on the store when you share one, and otherwise on `createMcpServer`. At capacity, expired entries go first and then the oldest, which can reset a caller's rate limit early.
 
@@ -214,7 +214,8 @@ Implement `McpPolicyStore` over a database or cache server and pass it as `polic
 | `clear`       | Delete all state and change every revision, including the one returned for no tags.                                                      |
 
 - **Failures:** when the cache fails, the kernel logs an error and runs the handler. When `countCall` fails, the call is rejected, because its limit is unknown. A failed `invalidate` can leave old results in place until they expire.
-- **Timeouts:** give each store operation its own short timeout. A tool's `timeoutMs` includes time spent in the store.
+- **Timeouts:** an operation that takes longer than 2 seconds counts as failed. Lookups, `countCall`, and `invalidate` also use up the tool's `timeoutMs`, so allow for them in writing tools. Saving a result does not delay the caller.
+- **Releases:** results are cached per server `version`. Change the version whenever a tool's output changes, or the new release may return results in the old shape. Rate limits and tags carry over between versions.
 - **Privacy:** cache keys contain the caller's ID and the tool input. Hash them if the store must not hold that data. Results are stored as returned.
 - **Simultaneous calls:** identical calls share one handler run only within a process.
 

@@ -64,7 +64,7 @@ function encodeValue(value: unknown): string {
  *
  * Schemas may transform JSON input into richer values, so the key covers dates, URLs, bigints, and non-finite numbers.
  * Values such as maps, sets, and class instances have no reliable canonical form and disable caching for that call.
- * @param parts - Tool name, principal component, and parsed input.
+ * @param parts - Server name and version, tool name, principal component, and parsed input.
  * @returns A collision-free key, or undefined when the call must not be cached.
  * @throws {unknown} A failure raised by a property getter on the input.
  */

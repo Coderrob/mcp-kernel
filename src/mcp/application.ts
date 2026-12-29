@@ -26,6 +26,7 @@ import { type z, ZodError } from 'zod';
 import {
   DEFAULT_MCP_SHUTDOWN_TIMEOUT_MS,
   MAX_MCP_TIMEOUT_MS,
+  MCP_POLICY_STORE_TIMEOUT_MS,
   McpApplicationState,
   McpFeatureKind,
 } from '../shared/constants/mcp-protocol.js';
@@ -765,16 +766,11 @@ export class McpApplication<TContext> implements McpFeatureRuntime<TContext> {
 
     const cacheKey = this.cacheKey(feature, input, request);
     if (!cacheKey) return this.produceToolResult(feature, input, invocation);
-    const pending = this.pendingReads.get(cacheKey);
-    if (pending) await settledOrAborted(pending, request.signal);
-    // Register without awaiting after the check above, or simultaneous calls would all run.
-    const read = this.readThroughCache(feature, input, invocation, cacheKey);
-    this.pendingReads.track(cacheKey, settledOrAborted(read, request.signal));
-    return read;
+    return this.executeCachedRead(feature, input, invocation, cacheKey);
   }
 
   /**
-   * Returns a cached result or produces and caches a new one.
+   * Returns a cached result, waits for an identical running read, or runs the handler and caches its result.
    * @param feature - Tool to run on a miss.
    * @param input - Parsed tool input.
    * @param invocation - Middleware invocation carrying the context and request metadata.
@@ -782,20 +778,48 @@ export class McpApplication<TContext> implements McpFeatureRuntime<TContext> {
    * @returns The cached or new result.
    * @throws {McpCancellationError} When the caller was cancelled before the handler started.
    */
-  private async readThroughCache(
+  private async executeCachedRead(
     feature: Readonly<ToolDefinition<TContext>>,
     input: Readonly<Record<string, unknown>>,
     invocation: Readonly<McpMiddlewareInvocation<TContext>>,
     cacheKey: string
   ): Promise<CallToolResult | InputRequiredResult> {
-    if (invocation.request.signal.aborted) throw new McpCancellationError();
-    const lookup = await this.findCachedResult(feature, cacheKey);
-    if (lookup?.result) return markParsedOutput(lookup.result);
-    const result = await this.produceToolResult(feature, input, invocation);
-    if (lookup && !isInputRequiredResult(result) && !result.isError) {
-      await this.cacheResult(feature, cacheKey, result, lookup.revision);
+    const { request } = invocation;
+    const runningBefore = this.pendingReads.get(cacheKey);
+    let lookup = await this.findCachedResult(feature, cacheKey);
+    // Do not await between finding no running read and registering this one, or simultaneous calls would all run.
+    // An earlier read may also have finished during the lookup, which then missed its result.
+    const running = lookup?.result ? undefined : (this.pendingReads.get(cacheKey) ?? runningBefore);
+    if (running) {
+      // Callers wait once. When that read stores nothing, each of them runs the handler itself.
+      await settledOrAborted(running, request.signal);
+      lookup = await this.findCachedResult(feature, cacheKey);
     }
-    return result;
+    if (lookup?.result) return markParsedOutput(lookup.result);
+    if (request.signal.aborted) throw new McpCancellationError();
+    const read = this.produceToolResult(feature, input, invocation);
+    const stored = this.storeRead(feature, cacheKey, read, lookup?.revision);
+    this.trackOperation(stored);
+    this.pendingReads.track(cacheKey, settledOrAborted(stored, request.signal));
+    return read;
+  }
+
+  /**
+   * Caches the result of a read once it succeeds. Callers receive the result without waiting for the store.
+   * @param feature - Tool whose cache policy applies.
+   * @param cacheKey - Cache key.
+   * @param read - Running handler, whose failure is reported to its own caller.
+   * @param revision - Marker from the lookup that preceded the handler, or undefined to cache nothing.
+   */
+  private async storeRead(
+    feature: Readonly<ToolDefinition<TContext>>,
+    cacheKey: string,
+    read: Readonly<Promise<CallToolResult | InputRequiredResult>>,
+    revision: string | undefined
+  ): Promise<void> {
+    const result = await read;
+    if (revision === undefined || isInputRequiredResult(result) || result.isError) return;
+    await this.cacheResult(feature, cacheKey, result, revision);
   }
 
   /**
@@ -809,7 +833,8 @@ export class McpApplication<TContext> implements McpFeatureRuntime<TContext> {
     cacheKey: string
   ): Promise<McpCacheLookup | undefined> {
     try {
-      return await this.policyStore.readResult(cacheKey, feature.policy?.cache?.tags ?? []);
+      const tags = feature.policy?.cache?.tags ?? [];
+      return await this.limitStoreTime(/** Reads the cache. */ () => this.policyStore.readResult(cacheKey, tags));
     } catch (error) {
       this.logStoreFailure('Failed to read the MCP cache', feature.name, error);
       return undefined;
@@ -834,7 +859,8 @@ export class McpApplication<TContext> implements McpFeatureRuntime<TContext> {
     if (!policy || !snapshot) return;
     try {
       const { ttlMs, tags = [] } = policy;
-      await this.policyStore.storeResult(cacheKey, { result: snapshot, ttlMs, tags, revision });
+      const entry = { result: snapshot, ttlMs, tags, revision };
+      await this.limitStoreTime(/** Writes the cache. */ () => this.policyStore.storeResult(cacheKey, entry));
     } catch (error) {
       this.logStoreFailure('Failed to write the MCP cache', feature.name, error);
     }
@@ -848,10 +874,23 @@ export class McpApplication<TContext> implements McpFeatureRuntime<TContext> {
     const tags = feature.policy?.invalidates;
     if (!tags?.length) return;
     try {
-      await this.policyStore.invalidate(tags);
+      await this.limitStoreTime(/** Clears tagged results. */ () => this.policyStore.invalidate(tags));
     } catch (error) {
       this.logStoreFailure('Failed to invalidate the MCP cache; results may be out of date', feature.name, error);
     }
+  }
+
+  /**
+   * Runs a policy store operation, failing it when the store does not answer in time.
+   * @param operation - Store operation.
+   * @returns The operation's result.
+   */
+  private limitStoreTime<TResult>(operation: () => MaybePromise<TResult>): Promise<TResult> {
+    return this.executeWithTimeout(
+      Promise.resolve().then(operation),
+      new AbortController(),
+      MCP_POLICY_STORE_TIMEOUT_MS
+    );
   }
 
   /**
@@ -919,7 +958,9 @@ export class McpApplication<TContext> implements McpFeatureRuntime<TContext> {
     principal: McpPrincipal | undefined
   ): Promise<void> {
     const key = JSON.stringify([this.options.identity.name, tool.name, principal?.id ?? null]);
-    const retryAfterMs = await this.policyStore.countCall(key, policy);
+    const retryAfterMs = await this.limitStoreTime(
+      /** Counts the call. */ () => this.policyStore.countCall(key, policy)
+    );
     if (retryAfterMs !== undefined) throw new McpRateLimitError(retryAfterMs);
   }
 
@@ -938,9 +979,11 @@ export class McpApplication<TContext> implements McpFeatureRuntime<TContext> {
   ): string | undefined {
     const policy = tool.policy?.cache;
     if (!policy || request.inputResponses !== undefined || request.requestState !== undefined) return undefined;
+    // A store can outlive a release, whose results may not match the next release's output schema.
+    const { name, version } = this.options.identity;
     const isolateByPrincipal = policy.varyByPrincipal ?? true;
     const principalKey = isolateByPrincipal ? (request.principal?.id ?? null) : SHARED_CACHE_PRINCIPAL_ID;
-    return createCacheKey([this.options.identity.name, tool.name, principalKey, input]);
+    return createCacheKey([name, version, tool.name, principalKey, input]);
   }
 
   /**

@@ -272,7 +272,8 @@ export interface McpCacheEntry {
  * State behind caching and rate limiting. `createPolicyStore` keeps it in memory.
  *
  * Implement this interface to share state between processes, for example through a database. Methods may be
- * asynchronous. A cache failure is logged and the handler runs; a `countCall` failure rejects the call.
+ * asynchronous; one that takes longer than two seconds counts as failed. A cache failure is logged and the handler runs;
+ * a `countCall` failure rejects the call.
  */
 export interface McpPolicyStore {
   /** Looks up a cached result and the current state of its tags. */
