@@ -44,7 +44,7 @@ export interface McpKit<TContext> {
  * Creates definition helpers that share one context type, so it is written only once.
  * @returns Helpers equivalent to the `define*` functions and `createMcpServer`.
  */
-export function createKit<TContext>(): McpKit<TContext> {
+export function createMcpKit<TContext>(): McpKit<TContext> {
   return Object.freeze({
     tool: defineTool<TContext>(),
     prompt: definePrompt<TContext>(),

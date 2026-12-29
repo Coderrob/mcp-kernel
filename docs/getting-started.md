@@ -18,16 +18,16 @@ Keep definitions and application construction separate from process startup. The
 
 ```typescript
 // src/greeting.ts
-import { createKit, jsonResult, type McpPolicyStore } from '@coderrob/mcp-kernel';
+import { createMcpKit, jsonResult, type McpPolicyStore } from '@coderrob/mcp-kernel';
 import { z } from 'zod';
 
 interface AppContext {
   greeting: string;
 }
 
-const kit = createKit<AppContext>();
+const mcp = createMcpKit<AppContext>();
 
-const hello = kit.tool({
+const hello = mcp.tool({
   name: 'hello_user',
   description: 'Create a greeting.',
   inputSchema: z.object({ name: z.string().min(1) }).strict(),
@@ -37,18 +37,18 @@ const hello = kit.tool({
 });
 
 export function createGreetingApp(options: { policyStore?: McpPolicyStore } = {}) {
-  return kit.server({
+  return mcp.server({
     ...options,
     identity: { name: 'greeting-server', version: '1.0.0' },
-    plugins: [kit.plugin({ name: 'greetings', version: '1.0.0', features: [hello] })],
+    plugins: [mcp.plugin({ name: 'greetings', version: '1.0.0', features: [hello] })],
     createContext: () => ({ greeting: 'Hello' }),
   });
 }
 ```
 
-`createKit` binds the context type once, so features in other files can import the same `kit`. It is a shorthand for `defineTool<AppContext>()`, `definePlugin`, `createMcpServer<AppContext>`, and the other `define*` functions, which remain available.
+`createMcpKit` binds the context type once, so features in other files can import the same `mcp`. It is a shorthand for `defineTool<AppContext>()`, `definePlugin`, `createMcpServer<AppContext>`, and the other `define*` functions, which remain available.
 
-`kit.tool` infers `input.name` from its Zod schema. The output schema checks successful structured results. Plugins group features and may add setup and disposal hooks. The application creates one context for its lifetime; handlers receive that context and request metadata.
+`mcp.tool` infers `input.name` from its Zod schema. The output schema checks successful structured results. Plugins group features and may add setup and disposal hooks. The application creates one context for its lifetime; handlers receive that context and request metadata.
 
 Plugin and feature names have 2 to 128 characters. They start with a letter and continue with letters, digits, `_`, `.`, or `-`. Tool names, prompt names, and resource names must each be unique across all plugins; resources and resource templates share one set of names. `createMcpServer` immediately rejects invalid or duplicate names, invalid or duplicate resource URIs, and schemas that cannot be published as JSON Schema.
 
@@ -119,24 +119,24 @@ const connection = await connectTestClient(createGreetingApp(), {
 A resource has a fixed URI, and a resource template has variables in its URI. Both return native MCP resource contents. A prompt accepts required or optional string arguments and returns messages.
 
 ```typescript
-import { createKit, McpNotFoundError } from '@coderrob/mcp-kernel';
+import { createMcpKit, McpNotFoundError } from '@coderrob/mcp-kernel';
 import { z } from 'zod';
 
 interface AppContext {
   greeting: string;
 }
 
-const kit = createKit<AppContext>();
+const mcp = createMcpKit<AppContext>();
 const languages = new Map([['en', 'Hello']]);
 
-export const status = kit.resource({
+export const status = mcp.resource({
   name: 'server_status',
   uri: 'greetings://status',
   mimeType: 'text/plain',
   handler: ({ input }) => ({ contents: [{ uri: input.uri.href, text: 'ready' }] }),
 });
 
-export const language = kit.resourceTemplate({
+export const language = mcp.resourceTemplate({
   name: 'greeting_by_language',
   uriTemplate: 'greetings://languages/{code}',
   handler: ({ input }) => {
@@ -146,7 +146,7 @@ export const language = kit.resourceTemplate({
   },
 });
 
-export const introduce = kit.prompt({
+export const introduce = mcp.prompt({
   name: 'introduce_person',
   description: 'Ask for an introduction.',
   argsSchema: z.object({ name: z.string(), tone: z.string().optional() }),

@@ -15,36 +15,36 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
-import { createKit } from './kit.js';
+import { createMcpKit } from './kit.js';
 import { textResult } from './results.js';
 import { connectTestClient } from './testing.js';
 
-describe('createKit', () => {
+describe('createMcpKit', () => {
   it('should build a working server from one context type', async () => {
-    const kit = createKit<{ greeting: string }>();
-    const plugin = kit.plugin({
+    const mcp = createMcpKit<{ greeting: string }>();
+    const plugin = mcp.plugin({
       name: 'greetings',
       version: '1.0.0',
       features: [
-        kit.tool({
+        mcp.tool({
           name: 'greet_user',
           description: 'Greet someone.',
           inputSchema: z.object({ name: z.string() }),
           handler: ({ input, context }) => textResult(`${context.greeting}, ${input.name}`),
         }),
-        kit.prompt({
+        mcp.prompt({
           name: 'greet_prompt',
           argsSchema: z.object({ name: z.string() }),
           handler: ({ input, context }) => ({
             messages: [{ role: 'user', content: { type: 'text', text: `${context.greeting}, ${input.name}` } }],
           }),
         }),
-        kit.resource({
+        mcp.resource({
           name: 'greeting_text',
           uri: 'greetings://default',
           handler: ({ input, context }) => ({ contents: [{ uri: input.uri.href, text: context.greeting }] }),
         }),
-        kit.resourceTemplate({
+        mcp.resourceTemplate({
           name: 'greeting_for',
           uriTemplate: 'greetings://names/{name}',
           handler: ({ input, context }) => ({
@@ -53,7 +53,7 @@ describe('createKit', () => {
         }),
       ],
     });
-    const app = kit.server({
+    const app = mcp.server({
       identity: { name: 'kit', version: '1.0.0' },
       plugins: [plugin],
       createContext: () => ({ greeting: 'Hello' }),

@@ -58,7 +58,7 @@ Production modules import internal symbols from the file that defines them. The 
 
 The lifecycle visual summarizes six distinct stages:
 
-1. **Define.** `defineTool`, `defineResource`, `defineResourceTemplate`, and `definePrompt` retain Zod 4 schema inference. `definePlugin` groups features with optional setup and disposal hooks. `createKit` binds all of them, and `createMcpServer`, to one context type.
+1. **Define.** `defineTool`, `defineResource`, `defineResourceTemplate`, and `definePrompt` retain Zod 4 schema inference. `definePlugin` groups features with optional setup and disposal hooks. `createMcpKit` binds all of them, and `createMcpServer`, to one context type.
 2. **Validate.** `createMcpServer` checks the identity, capacities, and timeouts. The registry checks plugin and feature names, version presence, namespace collisions, resource URIs and templates, tool-policy constraints, and whether tool schemas can be published. These failures occur before application dependencies or a transport are created.
 3. **Compile.** The registry stores features in deterministic plugin declaration order. `app.manifest()` serializes the same definitions and inline JSON Schemas without starting the application.
 4. **Register.** During startup, the SDK adapter registers the compiled tools, resources, resource templates, and prompts with an MCP SDK v2 `McpServer`.

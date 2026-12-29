@@ -34,7 +34,7 @@ npm install @coderrob/mcp-kernel @modelcontextprotocol/server@^2.1.0 @modelconte
 **2. Add your server.** Save this as `server.ts`:
 
 ```typescript
-import { createKit, jsonResult, stdioTransport } from '@coderrob/mcp-kernel';
+import { createMcpKit, jsonResult, stdioTransport } from '@coderrob/mcp-kernel';
 import { z } from 'zod';
 
 interface AppContext {
@@ -42,10 +42,10 @@ interface AppContext {
 }
 
 // The kit tells every tool and plugin which context it will receive.
-const kit = createKit<AppContext>();
+const mcp = createMcpKit<AppContext>();
 
 // A tool is something an AI assistant can ask your server to do.
-const hello = kit.tool({
+const hello = mcp.tool({
   name: 'hello_user',
   description: 'Greet someone by name.',
   inputSchema: z.object({ name: z.string().min(1) }),
@@ -53,9 +53,9 @@ const hello = kit.tool({
   handler: ({ input, context }) => jsonResult({ message: `${context.greeting}, ${input.name}` }),
 });
 
-const app = kit.server({
+const app = mcp.server({
   identity: { name: 'greeting-server', version: '1.0.0' },
-  plugins: [kit.plugin({ name: 'greetings', version: '1.0.0', features: [hello] })],
+  plugins: [mcp.plugin({ name: 'greetings', version: '1.0.0', features: [hello] })],
   createContext: () => ({ greeting: 'Hello' }),
 });
 
@@ -89,14 +89,14 @@ The result includes `"message": "Hello, Ada"`. Node.js runs the TypeScript file 
 
 | Piece         | What it is                                                            | Create it with                            |
 | ------------- | --------------------------------------------------------------------- | ----------------------------------------- |
-| **Tool**      | An action, such as "create a ticket"                                  | `kit.tool`                                |
-| **Resource**  | Data to read, such as a file or a record                              | `kit.resource` or `kit.resourceTemplate`  |
-| **Prompt**    | A reusable message with blanks to fill in                             | `kit.prompt`                              |
-| **Plugin**    | A group of related tools, resources, and prompts                      | `kit.plugin`                              |
+| **Tool**      | An action, such as "create a ticket"                                  | `mcp.tool`                                |
+| **Resource**  | Data to read, such as a file or a record                              | `mcp.resource` or `mcp.resourceTemplate`  |
+| **Prompt**    | A reusable message with blanks to fill in                             | `mcp.prompt`                              |
+| **Plugin**    | A group of related tools, resources, and prompts                      | `mcp.plugin`                              |
 | **Context**   | Things your handlers share, such as a database client                 | `createContext`                           |
 | **Transport** | How clients connect: stdio for local use, HTTP for use over a network | `stdioTransport` or `createServerFactory` |
 
-`createKit` saves you from repeating your context type. The separate functions `defineTool`, `definePlugin`, and `createMcpServer` do the same work.
+`createMcpKit` saves you from repeating your context type. The separate functions `defineTool`, `definePlugin`, and `createMcpServer` do the same work.
 
 ## What happens during a tool call
 
