@@ -47,6 +47,16 @@ type PromptDefinitionInput<TContext, TArgsShape extends McpPromptArgsShape> = Om
   ): MaybePromise<GetPromptResult | InputRequiredResult>;
 };
 
+/** Defines a tool, inferring its handler input from `inputSchema`. */
+export type ToolFactory<TContext> = <TInputSchema extends z.ZodObject<z.ZodRawShape>>(
+  definition: Readonly<ToolDefinitionInput<TContext, TInputSchema>>
+) => ToolDefinition<TContext>;
+
+/** Defines a prompt, inferring its handler input from `argsSchema`. */
+export type PromptFactory<TContext> = <TArgsShape extends McpPromptArgsShape>(
+  definition: Readonly<PromptDefinitionInput<TContext, TArgsShape>>
+) => PromptDefinition<TContext>;
+
 /**
  * Creates an immutable plugin definition and freezes its feature collection.
  * @param definition - The plugin metadata, lifecycle hooks, and features.
@@ -60,7 +70,7 @@ export function definePlugin<TContext>(definition: Readonly<PluginDefinition<TCo
  * Creates a typed MCP prompt-definition factory for an application context.
  * @returns A factory that infers handler arguments from the supplied Zod schema.
  */
-export function definePrompt<TContext>() {
+export function definePrompt<TContext>(): PromptFactory<TContext> {
   return /** Freezes a prompt definition while preserving schema-driven argument inference. */ <
     TArgsShape extends McpPromptArgsShape,
   >(
@@ -96,7 +106,7 @@ export function defineResourceTemplate<TContext>(
  * Creates a typed MCP tool-definition factory for an application context.
  * @returns A factory that infers handler input from the supplied Zod schema.
  */
-export function defineTool<TContext>() {
+export function defineTool<TContext>(): ToolFactory<TContext> {
   return /** Freezes a tool definition while preserving schema-driven input inference. */ <
     TInputSchema extends z.ZodObject<z.ZodRawShape>,
   >(

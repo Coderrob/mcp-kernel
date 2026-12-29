@@ -16,14 +16,14 @@ import type { CallToolResult } from '@modelcontextprotocol/server';
 
 import { DEFAULT_MCP_CACHE_CAPACITY, DEFAULT_MCP_RATE_LIMIT_CAPACITY } from '../shared/constants/mcp-protocol.js';
 import type {
+  McpCacheEntry,
+  McpCacheLookup,
   McpPolicyStore,
   McpPolicyStoreOptions,
-  McpToolCachePolicy,
   McpToolRateLimitPolicy,
 } from '../types/mcp.js';
-import { McpConfigurationError, McpRateLimitError } from './errors.js';
+import { McpConfigurationError } from './errors.js';
 import { type Expiring, ExpiringMap } from './expiring-map.js';
-import { snapshotToolResult } from './tool-cache.js';
 
 interface CacheEntry extends Expiring {
   readonly result: CallToolResult;
@@ -52,10 +52,8 @@ function validCapacity(value: number, optionName: string): number {
 class InMemoryPolicyStore implements McpPolicyStore {
   private readonly results: ExpiringMap<CacheEntry>;
   private readonly windows: ExpiringMap<RateLimitWindow>;
-  private readonly reads = new Map<string, Promise<void>>();
   private readonly tagRevisions = new Map<string, number>();
-  private currentRevision = 0;
-  private clearedRevision = 0;
+  private clears = 0;
 
   /**
    * Creates an empty store.
@@ -69,47 +67,26 @@ class InMemoryPolicyStore implements McpPolicyStore {
   }
 
   /**
-   * Gets a marker to record before a read starts and pass to `storeResult` when it completes.
-   * @returns The number of invalidations so far.
-   */
-  get revision(): number {
-    return this.currentRevision;
-  }
-
-  /**
-   * Reads an unexpired cached result.
+   * Looks up an unexpired cached result.
    * @param key - Cache key.
-   * @returns An independent copy of the result, or undefined on a miss.
+   * @param tags - Tags of the tool that produces the result.
+   * @returns An independent copy of the result, if any, and the current state of the tags.
    */
-  readResult(key: string): CallToolResult | undefined {
+  readResult(key: string, tags: readonly string[]): McpCacheLookup {
     const entry = this.results.get(key, Date.now());
-    return entry && globalThis.structuredClone(entry.result);
+    return { result: entry && globalThis.structuredClone(entry.result), revision: this.revisionOf(tags) };
   }
 
   /**
-   * Caches a result unless the store was cleared or one of its tags was invalidated after the read started.
+   * Caches a result unless the store was cleared or one of its tags was invalidated after the preceding lookup.
    * @param key - Cache key.
-   * @param policy - Cache policy of the tool that produced the result.
-   * @param result - Successful, validated result.
-   * @param revision - Value of `revision` before the handler ran.
+   * @param entry - Result, lifetime, tags, and the marker returned by that lookup.
    */
-  storeResult(
-    key: string,
-    policy: Readonly<McpToolCachePolicy>,
-    result: Readonly<CallToolResult>,
-    revision: number
-  ): void {
-    if (revision < this.clearedRevision) return;
-    const tags = policy.tags ?? [];
-    const isStale = tags.some(
-      /** Compares a tag's latest invalidation with the start of the read. */ (tag) =>
-        (this.tagRevisions.get(tag) ?? 0) > revision
-    );
-    if (isStale) return;
-    const snapshot = snapshotToolResult(result);
-    if (!snapshot) return;
+  storeResult(key: string, entry: Readonly<McpCacheEntry>): void {
+    const { result, tags, ttlMs, revision } = entry;
+    if (this.revisionOf(tags) !== revision) return;
     const now = Date.now();
-    this.results.set(key, { expiresAt: now + policy.ttlMs, result: snapshot, tags }, now);
+    this.results.set(key, { expiresAt: now + ttlMs, result, tags }, now);
   }
 
   /**
@@ -117,8 +94,7 @@ class InMemoryPolicyStore implements McpPolicyStore {
    * @param tags - Tags declared by the tool that may have changed data.
    */
   invalidate(tags: readonly string[]): void {
-    this.currentRevision += 1;
-    for (const tag of tags) this.tagRevisions.set(tag, this.currentRevision);
+    for (const tag of tags) this.tagRevisions.set(tag, (this.tagRevisions.get(tag) ?? 0) + 1);
     this.results.deleteWhere(
       /** Selects results that carry an invalidated tag. */ (entry) =>
         entry.tags.some(/** Matches one tag. */ (tag) => tags.includes(tag))
@@ -126,52 +102,39 @@ class InMemoryPolicyStore implements McpPolicyStore {
   }
 
   /**
-   * Finds another call that is reading the same key.
-   * @param key - Cache key.
-   * @returns A promise that settles, without rejecting, when that call finishes.
-   */
-  pendingRead(key: string): Promise<void> | undefined {
-    return this.reads.get(key);
-  }
-
-  /**
-   * Records a read in progress until it settles or a newer one replaces it.
-   * @param key - Cache key.
-   * @param read - Handler execution, including storage of its result.
-   */
-  trackRead(key: string, read: Readonly<Promise<unknown>>): void {
-    /** Forgets this read unless a newer one took its place. */
-    const finish = (): void => {
-      if (this.reads.get(key) === settled) this.reads.delete(key);
-    };
-    const settled = read.then(finish, finish);
-    this.reads.set(key, settled);
-  }
-
-  /**
    * Counts one call against a fixed window.
    * @param key - Identifies the tool and caller.
    * @param policy - Rate-limit policy of the tool.
-   * @throws {McpRateLimitError} When the window's allowance is exhausted.
+   * @returns Milliseconds until the window ends when its allowance is exhausted, or undefined when the call may run.
    */
-  countCall(key: string, policy: Readonly<McpToolRateLimitPolicy>): void {
+  countCall(key: string, policy: Readonly<McpToolRateLimitPolicy>): number | undefined {
     const now = Date.now();
     const window = this.windows.get(key, now);
     if (!window) {
       this.windows.set(key, { count: 1, expiresAt: now + policy.windowMs }, now);
-      return;
+      return undefined;
     }
-    if (window.count >= policy.maxRequests) throw new McpRateLimitError(window.expiresAt - now);
+    if (window.count >= policy.maxRequests) return window.expiresAt - now;
     window.count += 1;
+    return undefined;
   }
 
   /** Discards every cached result and rate-limit window, and prevents reads already in progress from being cached. */
   clear(): void {
-    this.currentRevision += 1;
-    this.clearedRevision = this.currentRevision;
+    this.clears += 1;
     this.tagRevisions.clear();
     this.results.clear();
     this.windows.clear();
+  }
+
+  /**
+   * Describes how often the store has been cleared and each tag invalidated.
+   * @param tags - Tags to describe.
+   * @returns Text that changes whenever the store is cleared or one of the tags is invalidated.
+   */
+  private revisionOf(tags: readonly string[]): string {
+    const counts = tags.map(/** Counts one tag's invalidations. */ (tag) => this.tagRevisions.get(tag) ?? 0);
+    return [this.clears, ...counts].join();
   }
 }
 

@@ -18,14 +18,16 @@ Keep definitions and application construction separate from process startup. The
 
 ```typescript
 // src/greeting.ts
-import { createMcpServer, definePlugin, defineTool, jsonResult, type McpPolicyStore } from '@coderrob/mcp-kernel';
+import { createKit, jsonResult, type McpPolicyStore } from '@coderrob/mcp-kernel';
 import { z } from 'zod';
 
 interface AppContext {
   greeting: string;
 }
 
-const hello = defineTool<AppContext>()({
+const kit = createKit<AppContext>();
+
+const hello = kit.tool({
   name: 'hello_user',
   description: 'Create a greeting.',
   inputSchema: z.object({ name: z.string().min(1) }).strict(),
@@ -35,16 +37,18 @@ const hello = defineTool<AppContext>()({
 });
 
 export function createGreetingApp(options: { policyStore?: McpPolicyStore } = {}) {
-  return createMcpServer<AppContext>({
+  return kit.server({
     ...options,
     identity: { name: 'greeting-server', version: '1.0.0' },
-    plugins: [definePlugin({ name: 'greetings', version: '1.0.0', features: [hello] })],
+    plugins: [kit.plugin({ name: 'greetings', version: '1.0.0', features: [hello] })],
     createContext: () => ({ greeting: 'Hello' }),
   });
 }
 ```
 
-`defineTool` infers `input.name` from its Zod schema. The output schema checks successful structured results. Plugins group features and may add setup and disposal hooks. The application creates one context for its lifetime; handlers receive that context and request metadata.
+`createKit` binds the context type once, so features in other files can import the same `kit`. It is a shorthand for `defineTool<AppContext>()`, `definePlugin`, `createMcpServer<AppContext>`, and the other `define*` functions, which remain available.
+
+`kit.tool` infers `input.name` from its Zod schema. The output schema checks successful structured results. Plugins group features and may add setup and disposal hooks. The application creates one context for its lifetime; handlers receive that context and request metadata.
 
 Plugin and feature names have 2 to 128 characters. They start with a letter and continue with letters, digits, `_`, `.`, or `-`. Tool names, prompt names, and resource names must each be unique across all plugins; resources and resource templates share one set of names. `createMcpServer` immediately rejects invalid or duplicate names, invalid or duplicate resource URIs, and schemas that cannot be published as JSON Schema.
 
@@ -100,47 +104,39 @@ This exercises SDK registration, input validation, invocation, result conversion
 
 ### Test a tool that requires scopes
 
-The in-memory client is unauthenticated, so a tool with `requiredScopes` returns `AUTHENTICATION_REQUIRED`. Connect as above, then invoke the tool directly with the identity your transport would supply:
+The in-memory client is unauthenticated by default, so a tool with `requiredScopes` returns `AUTHENTICATION_REQUIRED`. Pass a `principal` to sign it in, as an authenticated HTTP transport would:
 
 ```typescript
-import { type McpApplication, McpFeatureKind } from '@coderrob/mcp-kernel';
-
-export async function callAs<TContext>(app: McpApplication<TContext>, name: string, scopes: string[]) {
-  const tool = app.listFeatures().find((entry) => entry.feature.name === name);
-  if (tool?.kind !== McpFeatureKind.TOOL) throw new Error(`Unknown tool '${name}'`);
-  return app.invokeTool(
-    tool,
-    {},
-    {
-      mcpReq: { id: 'test', signal: new AbortController().signal },
-      http: { authInfo: { token: 'test-token', clientId: 'test-client', scopes } },
-    }
-  );
-}
+const connection = await connectTestClient(createGreetingApp(), {
+  principal: { id: 'test-client', scopes: ['records:read'], attributes: { sub: 'ada' } },
+});
 ```
+
+`attributes` holds other verified claims, which [middleware](runtime.md#middleware) can use to identify a user. Every message from this client carries the same identity; connect another application to test another caller.
 
 ## Add resources and prompts
 
 A resource has a fixed URI, and a resource template has variables in its URI. Both return native MCP resource contents. A prompt accepts required or optional string arguments and returns messages.
 
 ```typescript
-import { definePrompt, defineResource, defineResourceTemplate, McpNotFoundError } from '@coderrob/mcp-kernel';
+import { createKit, McpNotFoundError } from '@coderrob/mcp-kernel';
 import { z } from 'zod';
 
 interface AppContext {
   greeting: string;
 }
 
+const kit = createKit<AppContext>();
 const languages = new Map([['en', 'Hello']]);
 
-export const status = defineResource<AppContext>({
+export const status = kit.resource({
   name: 'server_status',
   uri: 'greetings://status',
   mimeType: 'text/plain',
   handler: ({ input }) => ({ contents: [{ uri: input.uri.href, text: 'ready' }] }),
 });
 
-export const language = defineResourceTemplate<AppContext>({
+export const language = kit.resourceTemplate({
   name: 'greeting_by_language',
   uriTemplate: 'greetings://languages/{code}',
   handler: ({ input }) => {
@@ -150,7 +146,7 @@ export const language = defineResourceTemplate<AppContext>({
   },
 });
 
-export const introduce = definePrompt<AppContext>()({
+export const introduce = kit.prompt({
   name: 'introduce_person',
   description: 'Ask for an introduction.',
   argsSchema: z.object({ name: z.string(), tone: z.string().optional() }),

@@ -16,7 +16,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Added a transports guide covering stdio shutdown, HTTP with and without sessions, and supported protocol revisions.
 - Exported `MAX_MCP_TIMEOUT_MS`, the longest supported timeout, and `UNEXPECTED_ERROR_MESSAGE`, the text returned for sanitized failures.
 - Added a Dependabot configuration that combines all ecosystems in one pull request, with a 12-day cooldown.
-- Added `createPolicyStore` and the `policyStore` option, which keep caching and rate limits working when a server creates one application per HTTP request or session.
+- Added `createKit`, which binds the definition helpers and `createMcpServer` to one context type.
+- Added a `principal` option to `connectTestClient`, which tests an application as an authenticated caller.
+- Added `createPolicyStore` and the `policyStore` option, which keep caching and rate limits working when a server creates one application per HTTP request or session. Implement the `McpPolicyStore` interface, whose methods may be asynchronous, to share that state between processes.
 - Log the underlying causes of a failure, including the properties that did not match an output schema, in a `causes` field that clients never receive.
 
 ### Changed

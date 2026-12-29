@@ -43,6 +43,8 @@ Only the package root is a supported consumer boundary. Internal source paths ar
 | [`application.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/application.ts)                                                                                                             | Own state, context, startup, shutdown, dispatch, and cancellation, and apply tool policies.             |
 | [`middleware.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/middleware.ts)                                                                                                               | Compose cross-cutting behavior around feature execution.                                                |
 | [`policy-store.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/policy-store.ts)                                                                                                           | Hold cached results and rate-limit windows, privately or shared between applications.                   |
+| [`pending-reads.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/pending-reads.ts)                                                                                                         | Let identical cached reads in this process share one handler run.                                       |
+| [`kit.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/kit.ts)                                                                                                                             | Bind the definition helpers to one context type.                                                        |
 | [`tool-cache.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/tool-cache.ts)                                                                                                               | Derive cache keys from parsed input and copy results into their cached JSON form.                       |
 | [`tool-output.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/tool-output.ts)                                                                                                             | Parse structured output once and adapt its schema for the SDK.                                          |
 | [`results.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/results.ts) and [`errors.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/errors.ts)                               | Create protocol results and map safe application failures.                                              |
@@ -56,7 +58,7 @@ Production modules import internal symbols from the file that defines them. The 
 
 The lifecycle visual summarizes six distinct stages:
 
-1. **Define.** `defineTool`, `defineResource`, `defineResourceTemplate`, and `definePrompt` retain Zod 4 schema inference. `definePlugin` groups features with optional setup and disposal hooks.
+1. **Define.** `defineTool`, `defineResource`, `defineResourceTemplate`, and `definePrompt` retain Zod 4 schema inference. `definePlugin` groups features with optional setup and disposal hooks. `createKit` binds all of them, and `createMcpServer`, to one context type.
 2. **Validate.** `createMcpServer` checks the identity, capacities, and timeouts. The registry checks plugin and feature names, version presence, namespace collisions, resource URIs and templates, tool-policy constraints, and whether tool schemas can be published. These failures occur before application dependencies or a transport are created.
 3. **Compile.** The registry stores features in deterministic plugin declaration order. `app.manifest()` serializes the same definitions and inline JSON Schemas without starting the application.
 4. **Register.** During startup, the SDK adapter registers the compiled tools, resources, resource templates, and prompts with an MCP SDK v2 `McpServer`.
@@ -109,7 +111,7 @@ The terminal path for a tool, which starts at the scope check, runs in this orde
 
 1. require every configured scope;
 2. count and enforce the per-principal rate limit;
-3. return an eligible cached result, waiting for an identical read already in progress;
+3. return an eligible cached result, waiting on a miss for an identical read already in progress;
 4. invoke the handler;
 5. invalidate the tool's declared tags, whatever the outcome;
 6. reject work cancelled during the handler;
@@ -147,6 +149,7 @@ Use `connectTestClient` for package-level contract tests. Add process-level test
 | Apply behavior across feature kinds         | Add middleware.                                             |
 | Configure caching, rate limiting, or scopes | Declare a tool policy.                                      |
 | Keep policy state across HTTP requests      | Share a store from `createPolicyStore`.                     |
+| Share policy state between processes        | Implement `McpPolicyStore`.                                 |
 | Derive identity from verified attributes    | Set `request.principal` in middleware.                      |
 | Support another SDK transport               | Wrap its factory with `defineTransport`.                    |
 | Serve every protocol revision               | Pass `createServerFactory` to an SDK entry point.           |

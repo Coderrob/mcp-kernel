@@ -24,7 +24,12 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
-import { MAX_MCP_TIMEOUT_MS, McpApplicationState, McpFeatureKind } from '../shared/constants/mcp-protocol.js';
+import {
+  MAX_MCP_TIMEOUT_MS,
+  MCP_POLICY_STORE_TIMEOUT_MS,
+  McpApplicationState,
+  McpFeatureKind,
+} from '../shared/constants/mcp-protocol.js';
 import type { Logger } from '../types/logging.js';
 import type {
   CompiledToolFeature,
@@ -32,6 +37,7 @@ import type {
   McpInvocation,
   McpMiddleware,
   McpMiddlewareInvocation,
+  McpPolicyStore,
   SdkRequestExtra,
 } from '../types/mcp.js';
 import type { ICachedReadFixture, IMcpApplicationTestContext as TestContext } from '../types/mcp-testing.js';
@@ -55,6 +61,13 @@ import { connectTestClient } from './testing.js';
 import { defineTransport } from './transports.js';
 
 const CACHE_TAG = 'values';
+const EMPTY_STORE: McpPolicyStore = {
+  readResult: () => ({ revision: '' }),
+  storeResult: () => undefined,
+  invalidate: () => undefined,
+  countCall: () => undefined,
+  clear: () => undefined,
+};
 const RECORDS_READ_SCOPE = 'records:read';
 
 /**
@@ -1651,6 +1664,43 @@ describe('MCP identical reads', () => {
     expect(await call()).toEqual(textResult('value'));
     await connection.close();
   });
+
+  it('should keep sharing a running read after a waiting caller is cancelled', async () => {
+    const value = Promise.withResolvers<CallToolResult>();
+    const handler = vi.fn(() => value.promise);
+    const { call, connection } = await createCachedRead(handler);
+    const waiter = new AbortController();
+    const leading = call();
+    const cancelled = call(waiter.signal);
+    await vi.waitFor(() => {
+      expect(handler).toHaveBeenCalledTimes(1);
+    });
+    waiter.abort();
+    expect(await cancelled).toMatchObject({ structuredContent: { error: { code: McpErrorCode.CANCELLED } } });
+    const later = call();
+    value.resolve(textResult('value'));
+    expect(await Promise.all([leading, later])).toEqual([textResult('value'), textResult('value')]);
+    expect(handler).toHaveBeenCalledTimes(1);
+    await connection.close();
+  });
+
+  it('should return a cached result while another identical read is stuck', async () => {
+    const first = Promise.withResolvers<CallToolResult>();
+    const stuck = Promise.withResolvers<CallToolResult>();
+    const handler = vi.fn(() => stuck.promise);
+    handler.mockImplementationOnce(() => first.promise);
+    handler.mockImplementationOnce(() => Promise.resolve(textResult('value')));
+    const { call, connection } = await createCachedRead(handler);
+    const [failing, succeeding, waiting] = [call(), call(), call()];
+    first.reject(new Error('failed'));
+    expect((await failing).isError).toBe(true);
+    expect(await succeeding).toEqual(textResult('value'));
+    expect(await call()).toEqual(textResult('value'));
+    expect(handler).toHaveBeenCalledTimes(3);
+    stuck.resolve(textResult('late'));
+    await waiting;
+    await connection.close();
+  });
 });
 
 describe('MCP startup cleanup', () => {
@@ -1682,5 +1732,158 @@ describe('MCP startup cleanup', () => {
     await expect(app.start({ name: 'offline', create: () => transport })).rejects.toThrow('offline');
     expect(results).toMatchObject([{ isError: true }]);
     expect(handler).not.toHaveBeenCalled();
+  });
+});
+
+describe('MCP asynchronous policy stores', () => {
+  const read = defineTool<TestContext>()({
+    name: 'stored_read',
+    description: 'Read a value.',
+    inputSchema: z.object({}),
+    annotations: { readOnlyHint: true },
+    policy: { cache: { ttlMs: 10_000, tags: [CACHE_TAG] }, rateLimit: { maxRequests: 2, windowMs: 10_000 } },
+    handler: () => jsonResult({ id: globalThis.crypto.randomUUID() }),
+  });
+  const write = defineTool<TestContext>()({
+    name: 'stored_write',
+    description: 'Change a value.',
+    inputSchema: z.object({}),
+    policy: { invalidates: [CACHE_TAG] },
+    handler: () => textResult('written'),
+  });
+
+  /**
+   * Starts an application that uses a policy store.
+   * @param policyStore - Store under test.
+   * @param errors - Receives logged error messages.
+   * @param version - Server version.
+   * @returns A function that calls a tool by name.
+   */
+  async function createCaller(
+    policyStore: McpPolicyStore,
+    errors: string[] = [],
+    version = '1.0.0'
+  ): Promise<(name: string) => Promise<CallToolResult | InputRequiredResult>> {
+    const app = createMcpServer<TestContext>({
+      identity: { name: 'stored', version },
+      plugins: [definePlugin({ name: 'stored', version: '1.0.0', features: [read, write] })],
+      createContext: () => ({ prefix: '' }),
+      logger: createRecordingLogger(errors),
+      policyStore,
+    });
+    await connectTestClient(app);
+    return (name) => app.invokeTool(findTool(app, name), {}, createRequestExtra());
+  }
+
+  it('should cache, invalidate, and limit calls through promises', async () => {
+    const memory = createPolicyStore();
+    const call = await createCaller({
+      readResult: async (key, tags) => memory.readResult(key, tags),
+      storeResult: async (key, entry) => memory.storeResult(key, entry),
+      invalidate: async (tags) => memory.invalidate(tags),
+      countCall: async (key, policy) => memory.countCall(key, policy),
+      clear: async () => memory.clear(),
+    });
+    const [first, second] = await Promise.all([call(read.name), call(read.name)]);
+    expect(second).toEqual(first);
+    expect(await call(read.name)).toMatchObject({ structuredContent: { error: { code: McpErrorCode.RATE_LIMITED } } });
+    await memory.clear();
+    const third = await call(read.name);
+    await call(write.name);
+    expect(await call(read.name)).not.toEqual(third);
+  });
+
+  it('should keep serving when the cache fails but reject calls it cannot count', async () => {
+    const errors: string[] = [];
+    const memory = createPolicyStore();
+    const fail = (): Promise<never> => Promise.reject(new Error('store offline'));
+    const readFails = await createCaller({ ...EMPTY_STORE, readResult: fail }, errors);
+    expect((await readFails(read.name)).isError).not.toBe(true);
+    const writeFails = await createCaller(
+      {
+        ...EMPTY_STORE,
+        readResult: (key, tags) => memory.readResult(key, tags),
+        storeResult: fail,
+        invalidate: fail,
+      },
+      errors
+    );
+    expect((await writeFails(read.name)).isError).not.toBe(true);
+    expect(await writeFails(write.name)).toEqual(textResult('written'));
+    expect(errors).toEqual([
+      'Failed to read the MCP cache',
+      'Failed to write the MCP cache',
+      'Failed to invalidate the MCP cache; results may be out of date',
+    ]);
+    const countFails = await createCaller({ ...EMPTY_STORE, countCall: fail });
+    expect(await countFails(read.name)).toMatchObject({
+      structuredContent: { error: { code: McpErrorCode.INTERNAL_ERROR } },
+    });
+  });
+
+  it('should not let a stalled store hold up calls', async () => {
+    const errors: string[] = [];
+    const stall = (): Promise<never> => Promise.withResolvers<never>().promise;
+    const cacheStalls = await createCaller(
+      { ...EMPTY_STORE, readResult: stall, storeResult: stall, invalidate: stall },
+      errors
+    );
+    const writeStalls = await createCaller({ ...EMPTY_STORE, storeResult: stall }, errors);
+    const countStalls = await createCaller({ ...EMPTY_STORE, countCall: stall });
+    vi.useFakeTimers();
+    try {
+      expect((await writeStalls(read.name)).isError).not.toBe(true);
+      const calls = Promise.all([cacheStalls(read.name), cacheStalls(write.name), countStalls(read.name)]);
+      await vi.advanceTimersByTimeAsync(MCP_POLICY_STORE_TIMEOUT_MS);
+      const [readResult, writeResult, countResult] = await calls;
+      expect(readResult.isError).not.toBe(true);
+      expect(writeResult).toEqual(textResult('written'));
+      expect(countResult).toMatchObject({ structuredContent: { error: { code: McpErrorCode.TIMEOUT } } });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(errors.toSorted()).toEqual([
+      'Failed to invalidate the MCP cache; results may be out of date',
+      'Failed to read the MCP cache',
+      'Failed to write the MCP cache',
+    ]);
+  });
+
+  it('should not reuse results cached by another server version', async () => {
+    const policyStore = createPolicyStore();
+    const current = await createCaller(policyStore);
+    const next = await createCaller(policyStore, [], '2.0.0');
+    const result = await current(read.name);
+    expect(await next(read.name)).not.toEqual(result);
+  });
+
+  it('should not start a handler that was cancelled while its call was being counted', async () => {
+    const handler = vi.fn(() => textResult('ran'));
+    const counted = Promise.withResolvers<undefined>();
+    const tool = defineTool<TestContext>()({
+      name: 'counted_write',
+      description: 'Change a value.',
+      inputSchema: z.object({}),
+      policy: { rateLimit: { maxRequests: 1, windowMs: 1_000 } },
+      handler,
+    });
+    const app = createMcpServer<TestContext>({
+      identity: { name: 'counted', version: '1.0.0' },
+      plugins: [definePlugin({ name: 'counted', version: '1.0.0', features: [tool] })],
+      createContext: () => ({ prefix: '' }),
+      policyStore: { ...EMPTY_STORE, countCall: () => counted.promise },
+    });
+    const connection = await connectTestClient(app);
+    const client = new AbortController();
+    const call = app.invokeTool(
+      findTool(app, tool.name),
+      {},
+      createRequestExtra(undefined, 'test-client', client.signal)
+    );
+    client.abort();
+    counted.resolve(undefined);
+    expect((await call).isError).toBe(true);
+    expect(handler).not.toHaveBeenCalled();
+    await connection.close();
   });
 });

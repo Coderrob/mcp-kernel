@@ -250,24 +250,55 @@ export interface McpPolicyStoreOptions {
   rateLimitCapacity?: number;
 }
 
-/** In-memory state behind caching and rate limiting. Create one with `createPolicyStore`. */
+/** Outcome of looking up a cached result. */
+export interface McpCacheLookup {
+  /** Independent copy of the unexpired result, or undefined on a miss. */
+  result?: CallToolResult;
+  /** Opaque marker for the current state of the requested tags, passed back to `storeResult`. */
+  revision: string;
+}
+
+/** Successful tool result to cache. */
+export interface McpCacheEntry {
+  /** JSON-compatible result that nothing else refers to. */
+  result: CallToolResult;
+  ttlMs: number;
+  tags: readonly string[];
+  /** Marker returned by the lookup that preceded the read. */
+  revision: string;
+}
+
+/**
+ * State behind caching and rate limiting. `createPolicyStore` keeps it in memory.
+ *
+ * Implement this interface to share state between processes, for example through a database. Methods may be
+ * asynchronous; one that takes longer than two seconds counts as failed. A cache failure is logged and the handler runs;
+ * a `countCall` failure rejects the call.
+ */
 export interface McpPolicyStore {
-  /** Marker recorded before a read starts and passed to `storeResult` when it completes. */
-  readonly revision: number;
-  /** Returns an independent copy of an unexpired cached result. */
-  readResult(key: string): CallToolResult | undefined;
-  /** Caches a result unless the store was cleared or one of its tags was invalidated after the given revision. */
-  storeResult(key: string, policy: McpToolCachePolicy, result: CallToolResult, revision: number): void;
+  /** Looks up a cached result and the current state of its tags. */
+  readResult(key: string, tags: readonly string[]): MaybePromise<McpCacheLookup>;
+  /** Caches a result unless the store was cleared or one of its tags was invalidated since `entry.revision`. */
+  storeResult(key: string, entry: McpCacheEntry): MaybePromise<void>;
   /** Removes results that share a tag and prevents reads already in progress from being cached. */
-  invalidate(tags: readonly string[]): void;
-  /** Returns a promise that settles when another call reading the same key finishes. It never rejects. */
-  pendingRead(key: string): Promise<void> | undefined;
-  /** Records a read in progress so identical calls can wait for its result. */
-  trackRead(key: string, read: Promise<unknown>): void;
-  /** Counts one call, throwing `McpRateLimitError` when the window's allowance is exhausted. */
-  countCall(key: string, policy: McpToolRateLimitPolicy): void;
+  invalidate(tags: readonly string[]): MaybePromise<void>;
+  /** Counts one call. Returns the milliseconds until the window ends when the call is over the limit. */
+  countCall(key: string, policy: McpToolRateLimitPolicy): MaybePromise<number | undefined>;
   /** Discards every cached result and rate-limit window, and prevents reads already in progress from being cached. */
-  clear(): void;
+  clear(): MaybePromise<void>;
+}
+
+/** Caller identity simulated by `connectTestClient`. */
+export interface McpTestPrincipal {
+  id: string;
+  scopes?: readonly string[];
+  attributes?: Readonly<Record<string, unknown>>;
+}
+
+/** Options for an in-memory test connection. */
+export interface McpTestClientOptions {
+  /** Signs the client in, as an authenticated transport would. Omit it to test an unauthenticated caller. */
+  principal?: McpTestPrincipal;
 }
 
 /** Configuration used to construct an isolated MCP application. */
@@ -287,7 +318,7 @@ export interface CreateMcpServerOptions<TContext> {
    */
   shutdownTimeoutMs?: number;
   /**
-   * State shared with other applications built from the same definitions, created by `createPolicyStore`.
+   * State shared with other applications built from the same definitions, such as one from `createPolicyStore`.
    * Stopping an application leaves it intact. Cannot be combined with the capacity options.
    */
   policyStore?: McpPolicyStore;
