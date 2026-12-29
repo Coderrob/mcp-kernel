@@ -45,22 +45,19 @@ To serve revision `2026-07-28` as well, let the SDK choose the revision for each
 
 ```typescript
 // src/server.ts
-import { createServerFactory, stdioTransport } from '@coderrob/mcp-kernel';
+import { createServerFactory } from '@coderrob/mcp-kernel';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 
 import { createGreetingApp } from './greeting.js';
 
-const server = serveStdio(
-  createServerFactory(() => createGreetingApp()),
-  { transport: stdioTransport().create() }
-);
+const server = serveStdio(createServerFactory(() => createGreetingApp()));
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.once(signal, () => void server.close());
 }
 ```
 
-Passing the kernel's transport makes the connection close when stdin ends on every supported SDK version; early 2.x releases do not do that themselves. The SDK may create an extra application to answer a discovery request and then close it.
+The SDK may create an extra application to answer a discovery request and then close it.
 
 Write logs to stderr, because stdout carries protocol messages.
 

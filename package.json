@@ -7,7 +7,6 @@
   "type": "module",
   "sideEffects": false,
   "main": "./dist/index.cjs",
-  "module": "./dist/index.mjs",
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
@@ -72,8 +71,8 @@
     "verify": "yarn format:check && yarn lint && yarn typecheck && yarn architecture:check && yarn knip && yarn build && yarn test && yarn consumer:check && yarn package:check"
   },
   "peerDependencies": {
-    "@modelcontextprotocol/client": "^2.0.0",
-    "@modelcontextprotocol/server": "^2.0.0",
+    "@modelcontextprotocol/client": "^2.1.0",
+    "@modelcontextprotocol/server": "^2.1.0",
     "zod": "^4.2.0"
   },
   "dependencies": {

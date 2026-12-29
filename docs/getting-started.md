@@ -7,12 +7,10 @@ MCP Kernel is a library that a consuming application uses to define and run an M
 Use Node.js 24.15 or newer and TypeScript with NodeNext module resolution for an ESM application. Install MCP Kernel with the v2 SDK peers and Zod 4.2 or newer:
 
 ```bash
-npm install @coderrob/mcp-kernel@^0.2.0 @modelcontextprotocol/server@^2 @modelcontextprotocol/client@^2 zod@^4.2.0
+npm install @coderrob/mcp-kernel@^0.2.0 @modelcontextprotocol/server@^2.1.0 @modelcontextprotocol/client@^2.1.0 zod@^4.2.0
 ```
 
 The test example below uses Vitest; install it as a development dependency in the consuming project if you use that runner.
-
-If you are upgrading from `0.1.x`, replace the v1 `@modelcontextprotocol/sdk` peer with the v2 server and client packages and upgrade Zod 3 to 4. See the [v0.1.1 README](https://github.com/Coderrob/mcp-kernel/blob/v0.1.1/README.md) for the older dependency requirements.
 
 ## Define an application factory
 

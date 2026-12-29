@@ -21,7 +21,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- The application stops itself when its connection closes. `stdioTransport()` closes when stdin ends, on every supported SDK version.
+- Require version 2.1 or newer of the MCP SDK server and client packages. Version 2.0 does not close a stdio server when its client disconnects.
+- The application stops itself when its connection closes.
 - `stop` waits up to 5 seconds for running handlers before disposing plugins and context. Set `shutdownTimeoutMs: 0` for the previous behavior.
 - `request.signal.reason` is now an `McpTimeoutError`, `McpCancellationError`, or `McpLifecycleError` instead of an `AbortError`. Update handlers that check for `AbortError`.
 - Middleware can replace a handler's input by assigning `invocation.input`, which previously had no effect.
@@ -37,6 +38,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Reject `timeoutMs` and `defaultTimeoutMs` values above `MAX_MCP_TIMEOUT_MS`, which previously timed out immediately.
 - `SdkRequestExtra` now lists only the request fields the kernel reads. SDK request contexts still satisfy it.
 - Updated dependencies, GitHub Actions, and Yarn to current compatible releases.
+
+### Removed
+
+- Remove the obsolete `module` package field; `exports` selects the ES module build.
 
 ### Fixed
 

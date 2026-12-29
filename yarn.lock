@@ -133,8 +133,8 @@ __metadata:
     vitest: "npm:^5.1.2"
     zod: "npm:^4.6.7"
   peerDependencies:
-    "@modelcontextprotocol/client": ^2.0.0
-    "@modelcontextprotocol/server": ^2.0.0
+    "@modelcontextprotocol/client": ^2.1.0
+    "@modelcontextprotocol/server": ^2.1.0
     zod: ^4.2.0
   languageName: unknown
   linkType: soft

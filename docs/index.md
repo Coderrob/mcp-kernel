@@ -4,7 +4,7 @@
 
 `@coderrob/mcp-kernel` helps a TypeScript application compose an MCP server from typed tools, resources, prompts, and plugins. It manages feature registration, lifecycle, middleware, tool policies, protocol results, and an in-memory SDK test connection. Your application remains responsible for domain integrations, credentials, authentication, and its executable entry point.
 
-Version `0.2.0` uses the MCP TypeScript SDK v2 server and client packages and Zod 4. For the earlier SDK v1 release, see the [v0.1.1 documentation](https://github.com/Coderrob/mcp-kernel/blob/v0.1.1/README.md).
+It uses the MCP TypeScript SDK v2 server and client packages and Zod 4. To upgrade from `0.1.x`, see the [README](https://github.com/Coderrob/mcp-kernel#install).
 
 ## Choose your next step
 

@@ -19,7 +19,7 @@ import type { McpTestConnection } from '../types/mcp.js';
 import type { McpApplication } from './application.js';
 import { defineTransport } from './transports.js';
 
-const MCP_TEST_CLIENT_NAME = 'mcp-harness-test-client';
+const MCP_TEST_CLIENT_NAME = 'mcp-kernel-test-client';
 const MCP_TEST_CLIENT_VERSION = '1.0.0';
 const TEST_COMPLETE_STOP_REASON = 'test-complete';
 
