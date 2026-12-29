@@ -24,9 +24,7 @@ describe('MCP results', () => {
   it('should create text, structured JSON, and optional-detail error results', () => {
     expect(textResult('ready')).toEqual({ content: [{ type: TEXT_CONTENT_TYPE, text: 'ready' }] });
     expect(jsonResult({ count: 2n })).toMatchObject({ structuredContent: { count: 2n } });
-    const content = jsonResult({ count: 2n }).content[0];
-    expect(content.type).toBe(TEXT_CONTENT_TYPE);
-    if (content.type === TEXT_CONTENT_TYPE) expect(content.text).toContain('"2"');
+    expect(jsonResult({ count: 2n }).content).toEqual([{ type: TEXT_CONTENT_TYPE, text: '{"count":"2"}' }]);
     expect(errorResult(McpErrorCode.CONFLICT, 'exists')).not.toHaveProperty('structuredContent.error.details');
   });
 

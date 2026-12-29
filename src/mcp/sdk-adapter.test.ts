@@ -75,17 +75,23 @@ describe('registerSdkFeatures', () => {
       invokePrompt: vi.fn<McpPromptInvoker<object>>(async () => ({ messages: [] })),
     } satisfies McpFeatureRuntime<object>;
 
+    const standard: unknown = expect.objectContaining({ vendor: 'zod' });
     registerSdkFeatures(server, compiled, runtime);
 
     expect(registerTool).toHaveBeenCalledTimes(1);
-    expect(registerTool).toHaveBeenCalledWith(
+    expect(registerTool).toHaveBeenNthCalledWith(
+      1,
       'read_value',
-      expect.objectContaining({ inputSchema: toolInputSchema, outputSchema: toolOutputSchema }),
+      expect.objectContaining({
+        inputSchema: toolInputSchema,
+        outputSchema: { '~standard': standard },
+      }),
       expect.any(Function)
     );
     expect(registerResource).toHaveBeenCalledTimes(3);
     expect(registerPrompt).toHaveBeenCalledTimes(1);
-    expect(registerPrompt).toHaveBeenCalledWith(
+    expect(registerPrompt).toHaveBeenNthCalledWith(
+      1,
       'explain_prompt',
       expect.objectContaining({ argsSchema: promptArgsSchema }),
       expect.any(Function)

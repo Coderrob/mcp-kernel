@@ -32,6 +32,7 @@ const invocation: McpMiddlewareInvocation<object> = {
     signal: new AbortController().signal,
     startedAt: new Date(0),
     principal: { id: 'caller', scopes: [] },
+    reportProgress: () => Promise.resolve(),
   },
 };
 
@@ -71,7 +72,8 @@ describe('MCP middleware', () => {
       })
     ).rejects.toBe(failure);
     expect(info).toHaveBeenCalledTimes(3);
-    expect(error).toHaveBeenCalledWith(
+    expect(error).toHaveBeenNthCalledWith(
+      1,
       'MCP invocation failed',
       expect.objectContaining({ requestId: 'request-one', error: 'failed' })
     );
@@ -83,6 +85,6 @@ describe('MCP middleware', () => {
     const failure = Promise.withResolvers<never>();
     failure.reject('failure');
     await expect(requestLogging(logger)(invocation, async () => failure.promise)).rejects.toBe('failure');
-    expect(error).toHaveBeenCalledWith('MCP invocation failed', expect.objectContaining({ error: 'failure' }));
+    expect(error).toHaveBeenNthCalledWith(1, 'MCP invocation failed', expect.objectContaining({ error: 'failure' }));
   });
 });

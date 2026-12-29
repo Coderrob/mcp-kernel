@@ -20,6 +20,7 @@ import * as kernel from './index.js';
 describe('package public API', () => {
   it('should expose the application, authoring, transport, testing, result, and logging APIs', () => {
     expect(typeof kernel.createMcpServer).toBe('function');
+    expect(typeof kernel.createPolicyStore).toBe('function');
     expect(typeof kernel.definePlugin).toBe('function');
     expect(typeof kernel.defineTool).toBe('function');
     expect(typeof kernel.defineResource).toBe('function');

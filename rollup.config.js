@@ -49,12 +49,10 @@ export default [
         declarationMap: false,
         sourceMap: true,
       }),
-      terser({ format: { comments: false } }),
+      // Errors take their public name from their class.
+      terser({ format: { comments: false }, keep_classnames: true }),
     ],
-    output: [
-      { file: 'dist/index.mjs', format: 'es', sourcemap: true },
-      { file: 'dist/index.cjs', format: 'cjs', sourcemap: true, exports: 'named' },
-    ],
+    output: { file: 'dist/index.mjs', format: 'es', sourcemap: true },
   },
   {
     input: 'src/index.ts',

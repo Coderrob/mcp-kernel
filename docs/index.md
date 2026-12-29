@@ -2,19 +2,20 @@
 
 ![MCP Kernel: modular teal K surrounding a golden core](assets/mcp-kernel-logo.png)
 
-`@coderrob/mcp-kernel` helps a TypeScript application compose an MCP server from typed tools, resources, prompts, and plugins. It manages feature registration, lifecycle, middleware, tool policies, protocol results, and an in-memory SDK test connection. Your application remains responsible for domain integrations, credentials, authentication, and its executable entry point.
+MCP Kernel is a TypeScript library for building Model Context Protocol (MCP) servers. You write the tools, resources, and prompts. The kernel starts and stops the server, checks input and output, and applies your limits. Your app still handles sign-in, passwords, and its own services.
 
-Version `0.2.0` uses the MCP TypeScript SDK v2 server and client packages and Zod 4. For the earlier SDK v1 release, see the [v0.1.1 documentation](https://github.com/Coderrob/mcp-kernel/blob/v0.1.1/README.md).
+![Tools, resources, and prompts are grouped into a plugin. The plugin and your context go into your app, which talks to an MCP client over stdio or HTTP.](assets/how-it-fits.svg)
+
+You need Node.js 24.15 or newer, the MCP TypeScript SDK 2.1 or newer, and Zod 4.2 or newer. Before you upgrade, read the [changelog](https://github.com/Coderrob/mcp-kernel/blob/main/CHANGELOG.md).
 
 ## Choose your next step
 
-| Goal                                                                                   | Guide                                 |
-| -------------------------------------------------------------------------------------- | ------------------------------------- |
-| Create a server and test it through MCP                                                | [Getting started](getting-started.md) |
-| Understand what the kernel owns                                                        | [Architecture](architecture.md)       |
-| Configure middleware, authorization scopes, caching, rate limits, timeouts, and errors | [Runtime and policies](runtime.md)    |
-| Verify, package, or release a change                                                   | [Development](development.md)         |
+| Goal                                                                                                                   | Guide                                 |
+| ---------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| Create a server and test it through MCP                                                                                | [Getting started](getting-started.md) |
+| Serve stdio or HTTP and check protocol compatibility                                                                   | [Transports](transports.md)           |
+| Understand what the kernel owns                                                                                        | [Architecture](architecture.md)       |
+| Report progress, ask for input, and configure identity, middleware, scopes, caching, rate limits, timeouts, and errors | [Runtime and policies](runtime.md)    |
+| Verify, package, or release a change                                                                                   | [Development](development.md)         |
 
-The supported consumer import path is `@coderrob/mcp-kernel`. The package provides ESM, CommonJS, and bundled TypeScript declarations. It requires Node.js 24.15 or newer on this branch.
-
-The [audit](audit.md) records historical review findings and verification limits; use current tests and CI to assess the latest code. The package is licensed under [GPL-3.0-only](https://github.com/Coderrob/mcp-kernel/blob/main/LICENSE).
+Import only from `@coderrob/mcp-kernel`. The package is an ES module and includes TypeScript types. Its license is [GPL-3.0-only](https://github.com/Coderrob/mcp-kernel/blob/main/LICENSE).

@@ -7,27 +7,31 @@
   <img src="https://raw.githubusercontent.com/Coderrob/mcp-kernel/main/docs/assets/mcp-kernel-logo.png" alt="MCP Kernel: modular teal K surrounding a golden core" width="680" />
 </p>
 
-`@coderrob/mcp-kernel` is a TypeScript library for composing Model Context Protocol (MCP) servers. Define tools, resources, and prompts with Zod schemas; group them into plugins; and run them through one lifecycle, middleware, and policy boundary. It is a library for applications to use, not a server executable.
+MCP Kernel is a TypeScript library for building [Model Context Protocol](https://modelcontextprotocol.io) (MCP) servers. An MCP server gives AI assistants a safe way to use your code and data.
 
-| The kernel provides                                                                    | Your application provides                                         |
-| -------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| Feature registration, manifests, lifecycle, and transport integration                  | Service clients, credentials, and business logic                  |
-| Middleware, tool authorization scopes, timeouts, rate limits, and local result caching | Authentication and deployment-specific authorization              |
-| Native MCP results and an in-memory SDK test client                                    | A process entry point and integration tests for external services |
+You write the parts that make your server useful. The kernel handles the parts that every server needs:
 
-## Install
+| You write                                | The kernel handles                                       |
+| ---------------------------------------- | -------------------------------------------------------- |
+| What each tool, resource, or prompt does | Checking input and output                                |
+| Connections to your own services         | Starting up, shutting down, and cleaning up              |
+| How users sign in                        | Permission checks, rate limits, caching, and time limits |
 
-Use Node.js 24.15 or newer. Install MCP Kernel with the v2 server and client SDK packages and Zod 4.2 or newer:
+## Quick start
+
+You need [Node.js](https://nodejs.org) 24.15 or newer.
+
+**1. Create a project.**
 
 ```bash
-npm install @coderrob/mcp-kernel@^0.2.0 @modelcontextprotocol/server@^2 @modelcontextprotocol/client@^2 zod@^4.2.0
+mkdir greeting-server
+cd greeting-server
+npm init -y
+npm pkg set type=module
+npm install @coderrob/mcp-kernel @modelcontextprotocol/server@^2.1.0 @modelcontextprotocol/client@^2.1.0 zod@^4.2.0
 ```
 
-Upgrading from `0.1.x` requires replacing the v1 `@modelcontextprotocol/sdk` peer with the v2 server and client packages and upgrading Zod 3 to 4. See the [v0.1.1 README](https://github.com/Coderrob/mcp-kernel/blob/v0.1.1/README.md) for the older release.
-
-The package exports ESM and CommonJS entry points with bundled TypeScript declarations. Consumers import from `@coderrob/mcp-kernel` only.
-
-## Create a server
+**2. Add your server.** Save this as `server.ts`:
 
 ```typescript
 import { createMcpServer, definePlugin, defineTool, jsonResult, stdioTransport } from '@coderrob/mcp-kernel';
@@ -37,12 +41,12 @@ interface AppContext {
   greeting: string;
 }
 
+// A tool is something an AI assistant can ask your server to do.
 const hello = defineTool<AppContext>()({
   name: 'hello_user',
-  description: 'Create a greeting.',
-  inputSchema: z.object({ name: z.string().min(1) }).strict(),
+  description: 'Greet someone by name.',
+  inputSchema: z.object({ name: z.string().min(1) }),
   outputSchema: z.object({ message: z.string() }),
-  annotations: { readOnlyHint: true },
   handler: ({ input, context }) => jsonResult({ message: `${context.greeting}, ${input.name}` }),
 });
 
@@ -55,20 +59,136 @@ const app = createMcpServer<AppContext>({
 await app.start(stdioTransport());
 ```
 
-Use [Getting started](docs/getting-started.md) for a complete server entry point and a protocol test that creates a separate application instance. Stdio reserves stdout for MCP messages; write operational logs to stderr. A consuming application owns its service dependencies and calls `app.stop()` during shutdown.
+**3. Try it.** The MCP Inspector starts your server and calls the tool:
 
-## Explore the package
+```bash
+npx @modelcontextprotocol/inspector --cli node server.ts --method tools/call --tool-name hello_user --tool-arg name=Ada
+```
 
-- [Getting started](docs/getting-started.md) covers installation from this branch, server startup, and a working protocol test.
-- [Architecture](docs/architecture.md) explains the SDK boundary, feature compilation, and cleanup ownership.
-- [Runtime and policies](docs/runtime.md) covers middleware, scopes, timeouts, caching, results, and cancellation.
-- [Development](docs/development.md) covers verification, documentation builds, and releases.
+The result includes `"message": "Hello, Ada"`. Node.js runs the TypeScript file directly, so there is no build step.
 
-The package root exports `createMcpServer`, feature and plugin builders, middleware helpers, result and error types, transport factories, `connectTestClient`, logging helpers, and their named contracts. The [public export file](src/index.ts) is the authoritative API list.
+**4. Connect an AI assistant.** Many MCP clients use a settings file like this one. Use the full path to your file:
+
+```json
+{
+  "mcpServers": {
+    "greeting-server": {
+      "command": "node",
+      "args": ["/full/path/to/greeting-server/server.ts"]
+    }
+  }
+}
+```
+
+## How the pieces fit
+
+![Tools, resources, and prompts are grouped into a plugin. The plugin and your context go into your app, which talks to an MCP client over stdio or HTTP.](docs/assets/how-it-fits.svg)
+
+| Piece         | What it is                                                            | Create it with                               |
+| ------------- | --------------------------------------------------------------------- | -------------------------------------------- |
+| **Tool**      | An action, such as "create a ticket"                                  | `defineTool`                                 |
+| **Resource**  | Data to read, such as a file or a record                              | `defineResource` or `defineResourceTemplate` |
+| **Prompt**    | A reusable message with blanks to fill in                             | `definePrompt`                               |
+| **Plugin**    | A group of related tools, resources, and prompts                      | `definePlugin`                               |
+| **Context**   | Things your handlers share, such as a database client                 | `createContext`                              |
+| **Transport** | How clients connect: stdio for local use, HTTP for use over a network | `stdioTransport` or `createServerFactory`    |
+
+## What happens during a tool call
+
+Each call goes through the same steps, in order. Any step can end the call early.
+
+![A tool call passes through seven steps: input check, middleware, scopes, rate limit, cache, handler, and output check. Each step can end the call early with an error, or with a saved result from the cache.](docs/assets/tool-call.svg)
+
+Scopes, rate limits, and caching are off until you turn them on. Resources and prompts skip those three steps, so protect them in middleware or in their handlers.
+
+## Common tasks
+
+### Set limits on a tool
+
+Add a `policy` to the tool. Use only the settings you need:
+
+```typescript
+annotations: { readOnlyHint: true }, // required for caching
+policy: {
+  requiredScopes: ['records:read'], // who may call it
+  timeoutMs: 5_000, // stop waiting after 5 seconds
+  rateLimit: { maxRequests: 30, windowMs: 60_000 }, // 30 calls a minute for each caller
+  cache: { ttlMs: 30_000 }, // reuse a result for 30 seconds
+},
+```
+
+### Tell the caller what went wrong
+
+Throw one of the kernel's error types when the caller should see the reason:
+
+```typescript
+throw new McpNotFoundError('Record', input.id);
+```
+
+The kernel hides the message of any other error, so private details don't leak. Pass a `logger` to `createMcpServer` to see the full error yourself.
+
+### Report progress or ask a question
+
+Handlers can call `request.reportProgress` during long work. They can also pause to ask the user something, such as "Delete this record?". See [progress](docs/runtime.md#report-progress) and [asking for input](docs/runtime.md#ask-the-user-for-input).
+
+### Test your server
+
+`connectTestClient` connects a real MCP client to your app in memory:
+
+```typescript
+const connection = await connectTestClient(app);
+const result = await connection.client.callTool({ name: 'hello_user', arguments: { name: 'Ada' } });
+await connection.close();
+```
+
+Create a new app for each test. An app can't restart after it stops. [Getting started](docs/getting-started.md#test-through-the-protocol) has a full test file.
+
+## Choose how to run it
+
+| Your server runs                                 | Use                                        | Example                                                     |
+| ------------------------------------------------ | ------------------------------------------ | ----------------------------------------------------------- |
+| On the user's own computer                       | `app.start(stdioTransport())`              | [Serve stdio](docs/transports.md#serve-stdio)               |
+| On a network, for many users                     | `createServerFactory` + `createMcpHandler` | [Serve HTTP](docs/transports.md#serve-http)                 |
+| For clients that only use the newest MCP version | `createServerFactory`                      | [Protocol revisions](docs/transports.md#protocol-revisions) |
+
+## Before you go live
+
+- **Check sign-ins yourself.** The kernel trusts the identity your app gives it. It does not check tokens.
+- **Know who the caller is.** By default, the caller is the client app, not the person using it. Read [caller identity](docs/runtime.md#caller-identity) before you cache results that belong to one person.
+- **Share limits over HTTP.** Each HTTP request gets a new app. Share one `createPolicyStore()` between them, or rate limits and caching will have no effect.
+- **Stop cleanly.** The app stops when its client disconnects. Also call `app.stop()` when your process is told to quit.
+- **Keep stdout clear.** With stdio, stdout carries MCP messages, so `console.log` breaks the connection. Use `createStderrLogger` instead.
+
+## Learn more
+
+| Guide                                      | Read it to                                              |
+| ------------------------------------------ | ------------------------------------------------------- |
+| [Getting started](docs/getting-started.md) | Build a full project with tests, resources, and prompts |
+| [Transports](docs/transports.md)           | Run over stdio or HTTP                                  |
+| [Runtime and policies](docs/runtime.md)    | Set up identity, middleware, limits, errors, and logs   |
+| [Architecture](docs/architecture.md)       | See how the kernel works inside                         |
+| [Changelog](CHANGELOG.md)                  | See what changed before you upgrade                     |
+
+Until version `1.0.0`, a minor release can contain breaking changes. If you are moving from `0.1.x`, replace `@modelcontextprotocol/sdk` with the server and client packages above, and move from Zod 3 to Zod 4.
+
+The package is an ES module. CommonJS projects can still load it with `require()`. Import only from `@coderrob/mcp-kernel`; [`src/index.ts`](src/index.ts) lists everything it exports.
 
 ## Contribute
 
-Read [AGENTS.md](AGENTS.md) for repository boundaries and review rules. Run `corepack yarn install --immutable` followed by `corepack yarn verify`; verification includes per-file coverage thresholds of 95% for statements, branches, functions, and lines. See the [development guide](docs/development.md) for the full check and release workflow.
+```bash
+corepack enable
+yarn install --immutable
+yarn verify
+```
+
+| Command       | What it does                                                             |
+| ------------- | ------------------------------------------------------------------------ |
+| `yarn format` | Fixes code formatting                                                    |
+| `yarn test`   | Runs the tests; each file needs at least 95% coverage                    |
+| `yarn build`  | Builds the package into `dist/`                                          |
+| `yarn verify` | Runs every check that a pull request must pass, including the ones above |
+
+If `yarn` isn't found, use `corepack yarn`. The [development guide](docs/development.md) covers the other commands and how to release. [AGENTS.md](AGENTS.md) has the project rules.
 
 ## License
 

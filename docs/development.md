@@ -12,22 +12,40 @@ yarn verify
 
 `verify` runs formatting, lint, production and test type checking, source architecture checks, circular dependency detection, unused dependency/export checks, the Rollup build, coverage tests, downstream type/runtime consumer checks, and package file verification. Per-file coverage thresholds are 95% for statements, branches, functions, and lines.
 
-| Command               | Purpose                                                          |
-| --------------------- | ---------------------------------------------------------------- |
-| `yarn build`          | Build ESM, CommonJS, source maps, and bundled declarations.      |
-| `yarn lint`           | Run ESLint with no warnings allowed.                             |
-| `yarn test`           | Run Vitest with coverage.                                        |
-| `yarn typecheck`      | Check source and test TypeScript.                                |
-| `yarn format`         | Apply repository formatting.                                     |
-| `yarn consumer:check` | Validate downstream TypeScript and load both built entry points. |
-| `yarn package:check`  | Validate the npm tarball file allowlist without publishing.      |
-| `yarn publish:check`  | Run verification and an npm publish dry run.                     |
+| Command                   | Purpose                                                                                 |
+| ------------------------- | --------------------------------------------------------------------------------------- |
+| `yarn build`              | Build the ES module, its source map, and bundled declarations.                          |
+| `yarn lint`               | Run ESLint with no warnings allowed.                                                    |
+| `yarn test`               | Run Vitest with coverage.                                                               |
+| `yarn typecheck`          | Check source and test TypeScript.                                                       |
+| `yarn verify`             | Run formatting, lint, types, tests, the build, and all package checks.                  |
+| `yarn format`             | Apply repository formatting; `yarn format:check` only reports.                          |
+| `yarn consumer:check`     | Validate downstream TypeScript and load the built entry point.                          |
+| `yarn package:check`      | Validate the npm tarball file allowlist without publishing.                             |
+| `yarn architecture:check` | Check source layout, colocated tests, and circular imports.                             |
+| `yarn knip`               | Find unused files, exports, and dependencies.                                           |
+| `yarn release:prepare`    | Version the pending changelog notes; see [Prepare a release PR](#prepare-a-release-pr). |
+| `yarn release:publish`    | Verify and publish to npm; meant for the publishing workflow.                           |
 
 `verify` builds before running tests so its coverage report remains available. Standalone `build` cleans generated distribution and coverage directories. Run `yarn test` after a standalone build when retaining a coverage report is needed. Consumer and package checks require an existing build.
 
-## Documentation
-
 Internal imports reference the module that defines each symbol. Re-exports are limited to `src/index.ts`, the package's public entry point; ESLint enforces this boundary for production source.
+
+## Dependencies
+
+Dependabot checks npm packages, GitHub Actions, and the documentation requirements every Monday. One group combines all three into a single pull request, only one stays open at a time, and a release must be 12 days old before it is proposed. Security updates are not subject to that delay.
+
+For a manual upgrade, use `yarn up <package>@<range>`. Direct upgrades leave transitive versions in place, so refresh those with `yarn up -R '*' '@*/*'` and check the result with `yarn npm audit --all --recursive`. Yarn rejects versions published within the last 24 hours; choose an older release rather than bypassing that gate.
+
+Some packages must stay below their latest major version:
+
+| Package       | Held at | Reason                                                                                            |
+| ------------- | ------- | ------------------------------------------------------------------------------------------------- |
+| `typescript`  | 5.x     | `madge` and the zero-tolerance ESLint plugin accept only 5.x, and typescript-eslint stops at 6.0. |
+| `rollup`      | 4.x     | `rollup-plugin-dts` does not accept 5.x.                                                          |
+| `@types/node` | 24.x    | The types match the oldest supported Node.js major version.                                       |
+
+## Documentation
 
 Documentation uses [MkDocs](https://www.mkdocs.org/user-guide/configuration/) with the root `mkdocs.yml` and Markdown files in `docs/`.
 
@@ -43,7 +61,7 @@ python -m venv .venv
 
 On Windows, replace `.venv/bin/python` with `.venv/Scripts/python.exe`. The generated `site/` directory is ignored by Git and is excluded from the npm package. The strict build fails on documentation warnings, including broken internal links.
 
-Keep diagrams and the logo in `docs/assets/`. The [lifecycle visual](assets/tool-lifecycle.png) explains the architecture guide, and the [logo](assets/mcp-kernel-logo.png) appears on the documentation home page. When replacing an asset, check its labels against current behavior, verify readability at documentation width, provide meaningful Markdown alt text, and optimize large binaries. The surrounding Markdown remains the accessible source of operational detail.
+Keep diagrams and the logo in `docs/assets/`. The README uses [how the pieces fit](assets/how-it-fits.svg) and [the tool call steps](assets/tool-call.svg), which are plain SVG files you can edit as text. The [lifecycle visual](assets/tool-lifecycle.png) explains the architecture guide, and the [logo](assets/mcp-kernel-logo.png) appears on the documentation home page. When replacing an asset, check its labels against current behavior, verify readability at documentation width, provide meaningful Markdown alt text, and optimize large binaries. The surrounding Markdown remains the accessible source of operational detail.
 
 ## CI and releases
 
@@ -59,7 +77,7 @@ In GitHub, open **Actions → Create release PR → Run workflow**, select the d
 | `minor`    | 1.3.0              |
 | `revision` | 1.2.4              |
 
-While the package is in initial `0.y.z` development, a minor increment can include incompatible changes. Version `0.2.0` changes the MCP SDK and Zod peer requirements; release notes and consumer migration guidance must identify that break. Once the public API is stable at `1.0.0`, use a major increment for incompatible API changes.
+While the package is in initial `0.y.z` development, a minor increment can include incompatible changes. Never release an incompatible change as a `revision`, because applications that depend on `^0.y.z` receive it automatically. The changelog must identify each break and how to adapt. Once the public API is stable at `1.0.0`, use a major increment for incompatible API changes.
 
 The workflow updates `package.json`, assigns the Unreleased notes to the new dated version, updates comparison links, and adds a fresh empty Unreleased section. It refreshes the lockfile, runs `yarn verify`, and opens or updates the single `release/next` PR. Rerunning it before merge recalculates the release from the latest default branch. Empty Unreleased sections and malformed version or changelog data fail before either release file is changed.
 
@@ -86,4 +104,4 @@ gh workflow run publish.yml --ref main -f release_tag=v0.2.0_d11bce2
 
 Check the npm registry first so an already-published version is not submitted twice.
 
-`yarn release:publish` runs the full verification suite and publishes with public access and provenance. It is intended for the configured GitHub publishing environment. The command uses `--ignore-scripts` after verification to avoid executing verification twice. Direct `npm publish` still runs the `prepublishOnly` verification hook. There is deliberately no script named `publish`: npm treats that name as a lifecycle hook, which could recursively call publication. `yarn publish:check` remains the non-publishing dry run.
+`yarn release:publish` runs the full verification suite and publishes with public access and provenance. It is intended for the configured GitHub publishing environment. The command uses `--ignore-scripts` after verification to avoid executing verification twice. Direct `npm publish` still runs the `prepublishOnly` verification hook. There is deliberately no script named `publish`: npm treats that name as a lifecycle hook, which could recursively call publication.

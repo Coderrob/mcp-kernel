@@ -6,8 +6,60 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Added `createServerFactory`, which serves protocol revision `2026-07-28` through the SDK's `createMcpHandler` and `serveStdio`, and `app.startServer`, on which it is built.
+- Added `request.reportProgress`, which sends progress updates when the client asks for them.
+- Handlers can return the SDK's `inputRequired` result to ask the user for input, and read the answers from `request.inputResponses` and `request.requestState`.
+- Added `shutdownTimeoutMs`, the time shutdown waits for running handlers, and exported its default as `DEFAULT_MCP_SHUTDOWN_TIMEOUT_MS`.
+- Added the `McpTransportName.HTTP` transport name, reported for HTTP requests served through `createServerFactory`.
+- Added a transports guide covering stdio shutdown, HTTP with and without sessions, and supported protocol revisions.
+- Exported `MAX_MCP_TIMEOUT_MS`, the longest supported timeout, and `UNEXPECTED_ERROR_MESSAGE`, the text returned for sanitized failures.
+- Added a Dependabot configuration that combines all ecosystems in one pull request, with a 12-day cooldown.
+- Added `createPolicyStore` and the `policyStore` option, which keep caching and rate limits working when a server creates one application per HTTP request or session.
+- Log the underlying causes of a failure, including the properties that did not match an output schema, in a `causes` field that clients never receive.
+
+### Changed
+
+- Require version 2.1 or newer of the MCP SDK server and client packages. Version 2.0 does not close a stdio server when its client disconnects.
+- The application stops itself when its connection closes.
+- `stop` waits up to 5 seconds for running handlers before disposing plugins and context. Set `shutdownTimeoutMs: 0` for the previous behavior.
+- `request.signal.reason` is now an `McpTimeoutError`, `McpCancellationError`, or `McpLifecycleError` instead of an `AbortError`. Update handlers that check for `AbortError`.
+- Middleware can replace a handler's input by assigning `invocation.input`, which previously had no effect.
+- Simultaneous identical calls to a cached tool run the handler once.
+- The `invokeTool`, `invokeResource`, `invokeResourceTemplate`, and `invokePrompt` methods may return an `InputRequiredResult`. Hand-written `McpRequestContext` values must include `reportProgress`.
+- Reject malformed, duplicate, or equivalent resource URIs, and tool schemas that JSON Schema cannot represent, when the application is created instead of at startup or during `tools/list`.
+- Send structured output as parsed by `outputSchema`, removing undeclared properties and filling defaults that clients would otherwise reject.
+- `jsonResult` and `errorResult` write compact JSON text.
+- `app.invokePrompt` throws `McpInputError` instead of `ZodError` for invalid arguments, and accepts `inputValidated` as `app.invokeTool` does.
+- Rewrote the README as a short guide with a quick start, common tasks, and diagrams.
+- Rewrote the runtime guide and expanded the getting-started, architecture, and source documentation to cover caller identity, middleware, error responses, disconnects, and testing scoped tools.
+- `invalidates` now clears tagged results whenever the handler settles, including after an error, cancellation, or timeout.
+- Resource and prompt failures reach clients as sanitized JSON-RPC errors and are logged. Typed errors keep their message and details; a not-found resource read uses the protocol's resource-not-found error.
+- Reject `timeoutMs` and `defaultTimeoutMs` values above `MAX_MCP_TIMEOUT_MS`, which previously timed out immediately.
+- `SdkRequestExtra` now lists only the request fields the kernel reads. SDK request contexts still satisfy it.
+- Updated dependencies, GitHub Actions, and Yarn to current compatible releases.
+
+### Removed
+
+- Remove the CommonJS build; the package is now ESM-only. Node.js can still load it with `require()`. TypeScript projects that compile to CommonJS need `NodeNext` or `Node20` module settings.
+- Remove the obsolete `module` package field; `exports` selects the ES module build.
+- Remove the outdated September 2026 audit from the documentation.
+
 ### Fixed
 
+- Keep distinct dates, URLs, bigints, and non-finite numbers separate in cache keys. Calls with inputs that have no canonical form skip the cache.
+- Keep error class names in the published build; errors previously reported minified names such as `y`.
+- Parse prompt arguments once instead of twice.
+- `redact` keeps errors, dates, URLs, maps, and sets readable, no longer reports repeated objects as circular, and covers credentials, passphrases, and private and access keys.
+- Adding a rate-limit window or cached result no longer copies the whole store, so its average cost stays constant as the store grows.
+- Do not cache a read that overlapped an invalidating write or a call to `policyStore.clear()`.
+- Send undeclared output properties in neither the structured result nor its JSON text copy.
+- Accept output schemas whose parsed value has another type, such as a codec, instead of failing every call.
+- Keep logging fast when objects refer to each other many times, and log maps with object keys without failing or losing entries.
+- Store cached results as independent copies so later changes cannot alter them.
+- Generate manifest input schemas from the values clients send, so defaults are optional, `additionalProperties: false` appears only for strict objects, and transforms no longer throw. Regenerate any checked-in manifest.
+- Return `CANCELLED` instead of `INTERNAL_ERROR` when a call is cancelled while its handler runs.
 - Accept SHA-suffixed release tags when verifying the package version and tagged commit before npm publishing, and allow a manual retry of an existing published release after a workflow fix.
 
 ## [0.2.0] - 2026-09-19

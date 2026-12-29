@@ -8,10 +8,12 @@ theme:
 nav:
   - Home: index.md
   - Getting started: getting-started.md
-  - Architecture: architecture.md
+  - Transports: transports.md
   - Runtime and policies: runtime.md
+  - Architecture: architecture.md
   - Development: development.md
-  - Audit: audit.md
+markdown_extensions:
+  - admonition
 validation:
   nav:
     omitted_files: warn

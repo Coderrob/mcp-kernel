@@ -13,7 +13,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/** Stable machine-readable error codes emitted by the MCP harness. */
+/** Stable machine-readable error codes emitted by the MCP kernel. */
 export enum McpErrorCode {
   INVALID_INPUT = 'INVALID_INPUT',
   AUTHENTICATION_REQUIRED = 'AUTHENTICATION_REQUIRED',
@@ -29,13 +29,13 @@ export enum McpErrorCode {
   INVALID_LIFECYCLE = 'INVALID_LIFECYCLE',
 }
 
-/** Base error carrying a stable MCP harness error code and safe details. */
+/** Base error carrying a stable kernel error code and safe details. */
 export class McpHarnessError extends Error {
   /**
-   * Creates an error raised by the generic MCP harness.
+   * Creates an error raised by the kernel.
    * @param code - Stable machine-readable failure code.
-   * @param message - Human-readable failure description.
-   * @param details - Structured diagnostic context for the failure.
+   * @param message - Caller-safe failure description.
+   * @param details - Caller-safe structured details. Tool and protocol errors return these to the client.
    * @param options - Standard JavaScript error construction options.
    */
   constructor(
@@ -60,9 +60,9 @@ export class McpCancellationError extends McpHarnessError {
 /** Reports invalid input received by an MCP feature. */
 export class McpInputError extends McpHarnessError {
   /**
-   * Creates a new application instance.
-   * @param message - The message.
-   * @param details - The details.
+   * Creates an invalid-input error.
+   * @param message - Caller-safe explanation.
+   * @param details - Caller-safe details, such as validation issues.
    */
   constructor(message: string, details?: Readonly<Record<string, unknown>>) {
     super(McpErrorCode.INVALID_INPUT, message, details);
@@ -72,8 +72,8 @@ export class McpInputError extends McpHarnessError {
 /** Reports output that does not satisfy a feature's declared schema. */
 export class McpOutputError extends McpHarnessError {
   /**
-   * Creates a new application instance.
-   * @param options - The configuration options.
+   * Creates an output error whose message hides the schema mismatch from callers.
+   * @param options - Error options; `cause` holds the validation failure for server-side inspection.
    */
   constructor(options?: Readonly<ErrorOptions>) {
     super(McpErrorCode.INTERNAL_ERROR, 'Tool returned invalid structured output', undefined, options);
@@ -83,8 +83,8 @@ export class McpOutputError extends McpHarnessError {
 /** Reports that a request requires an authenticated principal. */
 export class McpAuthenticationError extends McpHarnessError {
   /**
-   * Creates a new application instance.
-   * @param message - The message.
+   * Creates an error for an unauthenticated request.
+   * @param message - Caller-safe explanation.
    */
   constructor(message = 'Authentication is required') {
     super(McpErrorCode.AUTHENTICATION_REQUIRED, message);
@@ -94,8 +94,8 @@ export class McpAuthenticationError extends McpHarnessError {
 /** Reports that a principal lacks one or more required scopes. */
 export class McpAuthorizationError extends McpHarnessError {
   /**
-   * Creates a new application instance.
-   * @param requiredScopes - The required scopes.
+   * Creates an error for a caller without sufficient scopes.
+   * @param requiredScopes - Every scope the operation requires; returned to the caller.
    */
   constructor(requiredScopes: readonly string[]) {
     super(McpErrorCode.INSUFFICIENT_PERMISSIONS, 'The caller does not have the required scopes', { requiredScopes });
@@ -105,9 +105,9 @@ export class McpAuthorizationError extends McpHarnessError {
 /** Reports that a requested MCP or upstream resource does not exist. */
 export class McpNotFoundError extends McpHarnessError {
   /**
-   * Creates a new application instance.
-   * @param resource - The resource.
-   * @param reference - The reference.
+   * Creates a not-found error.
+   * @param resource - Caller-safe name of the missing kind of item, used in the message.
+   * @param reference - Caller-safe identifier returned in the details.
    */
   constructor(resource: string, reference?: string) {
     super(McpErrorCode.NOT_FOUND, `${resource} was not found`, reference ? { reference } : undefined);
@@ -117,8 +117,8 @@ export class McpNotFoundError extends McpHarnessError {
 /** Reports that an invocation exceeded its configured request allowance. */
 export class McpRateLimitError extends McpHarnessError {
   /**
-   * Creates a new application instance.
-   * @param retryAfterMs - The retry after ms.
+   * Creates a rate-limit error.
+   * @param retryAfterMs - Milliseconds until the window resets; returned to the caller.
    */
   constructor(retryAfterMs: number) {
     super(McpErrorCode.RATE_LIMITED, 'Rate limit exceeded', { retryAfterMs });
@@ -128,8 +128,8 @@ export class McpRateLimitError extends McpHarnessError {
 /** Reports that an invocation exceeded its configured timeout. */
 export class McpTimeoutError extends McpHarnessError {
   /**
-   * Creates a new application instance.
-   * @param timeoutMs - The timeout ms.
+   * Creates a timeout error.
+   * @param timeoutMs - Timeout that elapsed, in milliseconds.
    */
   constructor(timeoutMs: number) {
     super(McpErrorCode.TIMEOUT, `Operation timed out after ${String(timeoutMs)}ms`, { timeoutMs });
@@ -139,21 +139,21 @@ export class McpTimeoutError extends McpHarnessError {
 /** Reports a sanitized failure returned by an upstream service. */
 export class McpUpstreamError extends McpHarnessError {
   /**
-   * Creates a new application instance.
-   * @param message - The message.
-   * @param options - The configuration options.
+   * Creates an upstream error.
+   * @param message - Caller-safe explanation without upstream response details.
+   * @param options - Error options; `cause` keeps the original failure on the server.
    */
   constructor(message: string, options?: Readonly<ErrorOptions>) {
     super(McpErrorCode.UPSTREAM_ERROR, message, undefined, options);
   }
 }
 
-/** Reports invalid harness, plugin, or feature configuration. */
+/** Reports invalid server, plugin, or feature configuration. */
 export class McpConfigurationError extends McpHarnessError {
   /**
-   * Creates a new application instance.
-   * @param message - The message.
-   * @param details - The details.
+   * Creates a configuration error.
+   * @param message - Explanation of the invalid setting.
+   * @param details - Structured context for the invalid setting.
    */
   constructor(message: string, details?: Readonly<Record<string, unknown>>) {
     super(McpErrorCode.INVALID_CONFIGURATION, message, details);
@@ -163,8 +163,8 @@ export class McpConfigurationError extends McpHarnessError {
 /** Reports an operation that is invalid for the application's current state. */
 export class McpLifecycleError extends McpHarnessError {
   /**
-   * Creates a new application instance.
-   * @param message - The message.
+   * Creates a lifecycle error.
+   * @param message - Explanation of the invalid operation.
    */
   constructor(message: string) {
     super(McpErrorCode.INVALID_LIFECYCLE, message);

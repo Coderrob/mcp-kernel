@@ -12,22 +12,49 @@
  * You should have received a copy of the GNU General Public License
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
-import { InMemoryTransport } from '@modelcontextprotocol/server';
+import { Client } from '@modelcontextprotocol/client';
+import type { CallToolResult, InputRequiredResult } from '@modelcontextprotocol/server';
+import {
+  acceptedContent,
+  InMemoryTransport,
+  inputRequired,
+  ProtocolError,
+  ProtocolErrorCode,
+} from '@modelcontextprotocol/server';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
-import { McpApplicationState, McpFeatureKind } from '../shared/constants/mcp-protocol.js';
+import { MAX_MCP_TIMEOUT_MS, McpApplicationState, McpFeatureKind } from '../shared/constants/mcp-protocol.js';
 import type { Logger } from '../types/logging.js';
-import type { CompiledToolFeature, McpInvocation, SdkRequestExtra } from '../types/mcp.js';
-import type { IMcpApplicationTestContext as TestContext } from '../types/mcp-testing.js';
+import type {
+  CompiledToolFeature,
+  McpFeature,
+  McpInvocation,
+  McpMiddleware,
+  McpMiddlewareInvocation,
+  SdkRequestExtra,
+} from '../types/mcp.js';
+import type { ICachedReadFixture, IMcpApplicationTestContext as TestContext } from '../types/mcp-testing.js';
 import type { McpApplication } from './application.js';
 import { createMcpServer } from './application.js';
 import { definePlugin, definePrompt, defineResource, defineResourceTemplate, defineTool } from './definitions.js';
-import { McpConfigurationError, McpErrorCode, McpNotFoundError } from './errors.js';
-import { errorResult as createErrorResult, jsonResult } from './results.js';
+import {
+  McpCancellationError,
+  McpConfigurationError,
+  McpErrorCode,
+  McpHarnessError,
+  McpInputError,
+  McpLifecycleError,
+  McpNotFoundError,
+  McpTimeoutError,
+  McpUpstreamError,
+} from './errors.js';
+import { createPolicyStore } from './policy-store.js';
+import { errorResult as createErrorResult, jsonResult, textResult } from './results.js';
 import { connectTestClient } from './testing.js';
 import { defineTransport } from './transports.js';
 
+const CACHE_TAG = 'values';
 const RECORDS_READ_SCOPE = 'records:read';
 
 /**
@@ -56,23 +83,7 @@ function createRequestExtra(
   signal = new AbortController().signal
 ): SdkRequestExtra {
   return {
-    mcpReq: {
-      id: 'direct-request',
-      method: 'tools/call',
-      requestState: () => undefined,
-      signal,
-      notify: async (): Promise<void> => undefined,
-      send: async (): Promise<never> => {
-        throw new Error('Nested requests are not supported by this test');
-      },
-      log: async (): Promise<void> => undefined,
-      elicitInput: async (): Promise<never> => {
-        throw new Error('Elicitation is not supported by this test');
-      },
-      requestSampling: async (): Promise<never> => {
-        throw new Error('Sampling is not supported by this test');
-      },
-    },
+    mcpReq: { id: 'direct-request', signal },
     http: scopes
       ? { authInfo: { token: 'test-token', clientId, scopes: [...scopes], extra: { tenant: 'test' } } }
       : undefined,
@@ -176,7 +187,297 @@ function rejectWith(reason: unknown): Promise<never> {
   return deferred.promise;
 }
 
-describe('MCP generic harness', () => {
+/**
+ * Creates an application around the supplied features.
+ * @param features - Features placed in one plugin.
+ * @param middleware - Optional middleware applied to every feature.
+ * @param logger - Optional logger receiving kernel events.
+ * @returns An isolated application.
+ */
+function createFeatureApplication(
+  features: readonly McpFeature<TestContext>[],
+  middleware: readonly McpMiddleware<TestContext>[] = [],
+  logger?: Logger
+): McpApplication<TestContext> {
+  return createMcpServer<TestContext>({
+    identity: { name: 'feature-server', version: '1.0.0' },
+    plugins: [definePlugin({ name: 'feature-plugin', version: '1.0.0', features })],
+    middleware,
+    logger,
+    createContext: () => ({ prefix: '' }),
+  });
+}
+
+describe('MCP application', () => {
+  it('should cache transformed inputs without mixing distinct dates', async () => {
+    const tool = defineTool<TestContext>()({
+      name: 'by_date',
+      description: 'Return the requested date.',
+      inputSchema: z.object({ day: z.string().transform((value) => new Date(value)) }),
+      annotations: { readOnlyHint: true },
+      policy: { cache: { ttlMs: 10_000 } },
+      handler: ({ input }) => textResult(input.day.toISOString()),
+    });
+    const connection = await connectTestClient(createFeatureApplication([tool]));
+    try {
+      await connection.client.callTool({ name: tool.name, arguments: { day: '2020-01-01' } });
+      expect(await connection.client.callTool({ name: tool.name, arguments: { day: '2026-06-06' } })).toMatchObject(
+        textResult('2026-06-06T00:00:00.000Z')
+      );
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it('should run a tool without caching when its input or result has no safe cached form', async () => {
+    const handler = vi.fn((): CallToolResult => jsonResult({ count: 1n }));
+    const bigintResult = defineTool<TestContext>()({
+      name: 'bigint_result',
+      description: 'Return a value that JSON cannot represent.',
+      inputSchema: z.object({}),
+      annotations: { readOnlyHint: true },
+      policy: { cache: { ttlMs: 10_000 } },
+      handler,
+    });
+    const mapInput = defineTool<TestContext>()({
+      name: 'map_input',
+      description: 'Receive a map.',
+      inputSchema: z.object({ value: z.string().transform((value) => new Map([[value, value]])) }),
+      annotations: { readOnlyHint: true },
+      policy: { cache: { ttlMs: 10_000 } },
+      handler: ({ input }) => textResult([...input.value.keys()].join()),
+    });
+    const app = createFeatureApplication([bigintResult, mapInput]);
+    const connection = await connectTestClient(app);
+    try {
+      await app.invokeTool(findTool(app, bigintResult.name), {}, createRequestExtra());
+      await app.invokeTool(findTool(app, bigintResult.name), {}, createRequestExtra());
+      expect(handler).toHaveBeenCalledTimes(2);
+      const map = findTool(app, mapInput.name);
+      expect(await app.invokeTool(map, { value: 'one' }, createRequestExtra())).toEqual(textResult('one'));
+      expect(await app.invokeTool(map, { value: 'two' }, createRequestExtra())).toEqual(textResult('two'));
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it('should protect cached results from later mutation', async () => {
+    const tool = defineTool<TestContext>()({
+      name: 'cached_text',
+      description: 'Return cached text.',
+      inputSchema: z.object({}),
+      annotations: { readOnlyHint: true },
+      policy: { cache: { ttlMs: 10_000 } },
+      handler: () => textResult('value'),
+    });
+    const app = createFeatureApplication([tool]);
+    const connection = await connectTestClient(app);
+    try {
+      const produced = await app.invokeTool(findTool(app, tool.name), {}, createRequestExtra());
+      if (Array.isArray(produced.content)) produced.content.push({ type: 'text', text: 'mutated' });
+      const firstHit = await app.invokeTool(findTool(app, tool.name), {}, createRequestExtra());
+      expect(firstHit).toEqual(textResult('value'));
+      if (Array.isArray(firstHit.content)) firstHit.content.push({ type: 'text', text: 'mutated' });
+      const secondHit = await app.invokeTool(findTool(app, tool.name), {}, createRequestExtra());
+      expect(secondHit).toEqual(textResult('value'));
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it('should not cache a read that overlapped an invalidating write', async () => {
+    let value = 1;
+    const firstRead = Promise.withResolvers<undefined>();
+    const readStarted = Promise.withResolvers<undefined>();
+    const read = defineTool<TestContext>()({
+      name: 'overlapped_read',
+      description: 'Read a value, pausing the first call.',
+      inputSchema: z.object({}),
+      annotations: { readOnlyHint: true },
+      policy: { cache: { ttlMs: 10_000, tags: [CACHE_TAG] } },
+      async handler() {
+        const observed = value;
+        readStarted.resolve(undefined);
+        await firstRead.promise;
+        return jsonResult({ value: observed });
+      },
+    });
+    const write = defineTool<TestContext>()({
+      name: 'overlapping_write',
+      description: 'Change the value.',
+      inputSchema: z.object({}),
+      policy: { invalidates: [CACHE_TAG] },
+      handler() {
+        value = 2;
+        return jsonResult({ value });
+      },
+    });
+    const app = createFeatureApplication([read, write]);
+    const connection = await connectTestClient(app);
+    try {
+      const pending = app.invokeTool(findTool(app, read.name), {}, createRequestExtra());
+      await readStarted.promise;
+      await app.invokeTool(findTool(app, write.name), {}, createRequestExtra());
+      firstRead.resolve(undefined);
+      await pending;
+      expect(await app.invokeTool(findTool(app, read.name), {}, createRequestExtra())).toMatchObject({
+        structuredContent: { value: 2 },
+      });
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it('should invalidate after a write that commits and then times out or fails', async () => {
+    let value = 1;
+    const finishWrite = Promise.withResolvers<undefined>();
+    const read = defineTool<TestContext>()({
+      name: 'tagged_read',
+      description: 'Read a cached value.',
+      inputSchema: z.object({}),
+      annotations: { readOnlyHint: true },
+      policy: { cache: { ttlMs: 60_000, tags: [CACHE_TAG] } },
+      handler: () => jsonResult({ value }),
+    });
+    const slowWrite = defineTool<TestContext>()({
+      name: 'slow_write',
+      description: 'Commit before exceeding the timeout.',
+      inputSchema: z.object({}),
+      policy: { timeoutMs: 5, invalidates: [CACHE_TAG] },
+      async handler() {
+        value = 2;
+        await finishWrite.promise;
+        return jsonResult({ value });
+      },
+    });
+    const failingWrite = defineTool<TestContext>()({
+      name: 'failing_write',
+      description: 'Commit before failing.',
+      inputSchema: z.object({}),
+      policy: { invalidates: [CACHE_TAG] },
+      handler() {
+        value = 3;
+        throw new Error('failed after commit');
+      },
+    });
+    const app = createFeatureApplication([read, slowWrite, failingWrite]);
+    const connection = await connectTestClient(app);
+    const call = (name: string): Promise<CallToolResult | InputRequiredResult> =>
+      app.invokeTool(findTool(app, name), {}, createRequestExtra());
+    vi.useFakeTimers();
+    try {
+      expect(await call(read.name)).toMatchObject({ structuredContent: { value: 1 } });
+      const timedOut = call(slowWrite.name);
+      await vi.advanceTimersByTimeAsync(5);
+      expect(await timedOut).toMatchObject({ structuredContent: { error: { code: McpErrorCode.TIMEOUT } } });
+      finishWrite.resolve(undefined);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await call(read.name)).toMatchObject({ structuredContent: { value: 2 } });
+      expect(await call(failingWrite.name)).toMatchObject({ isError: true });
+      expect(await call(read.name)).toMatchObject({ structuredContent: { value: 3 } });
+    } finally {
+      vi.useRealTimers();
+      await connection.close();
+    }
+  });
+
+  it('should report a call cancelled while its handler ran as cancelled', async () => {
+    const controller = new AbortController();
+    const tool = defineTool<TestContext>()({
+      name: 'cancelled_midway',
+      description: 'Finish after cancellation.',
+      inputSchema: z.object({}),
+      handler() {
+        controller.abort();
+        return textResult('too late');
+      },
+    });
+    const app = createFeatureApplication([tool]);
+    const connection = await connectTestClient(app);
+    try {
+      expect(
+        await app.invokeTool(findTool(app, tool.name), {}, createRequestExtra([], 'client', controller.signal))
+      ).toMatchObject({ structuredContent: { error: { code: McpErrorCode.CANCELLED } } });
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it('should sanitize and log resource and prompt failures', async () => {
+    const errors: string[] = [];
+    const privateFailure = (): never => {
+      throw new Error('private connection details');
+    };
+    const features = [
+      defineResource<TestContext>({ name: 'private_resource', uri: 'test://private', handler: privateFailure }),
+      defineResource<TestContext>({
+        name: 'missing_resource',
+        uri: 'test://missing',
+        handler() {
+          throw new McpNotFoundError('Record');
+        },
+      }),
+      defineResource<TestContext>({
+        name: 'conflicting_resource',
+        uri: 'test://conflict',
+        handler() {
+          throw new McpHarnessError(McpErrorCode.CONFLICT, 'Record is locked', { retry: true });
+        },
+      }),
+      defineResource<TestContext>({
+        name: 'protocol_resource',
+        uri: 'test://protocol',
+        handler() {
+          throw new ProtocolError(ProtocolErrorCode.InvalidRequest, 'deliberate protocol error');
+        },
+      }),
+      defineResourceTemplate<TestContext>({
+        name: 'private_template',
+        uriTemplate: 'test://templates/{id}',
+        list: privateFailure,
+        handler: privateFailure,
+      }),
+      definePrompt<TestContext>()({ name: 'private_prompt', argsSchema: z.object({}), handler: privateFailure }),
+      definePrompt<TestContext>()({
+        name: 'invalid_prompt',
+        argsSchema: z.object({}),
+        handler() {
+          throw new McpInputError('Topic is not supported');
+        },
+      }),
+    ];
+    const connection = await connectTestClient(createFeatureApplication(features, [], createRecordingLogger(errors)));
+    const generic = { code: ProtocolErrorCode.InternalError, message: 'An unexpected error occurred' };
+    const { client } = connection;
+    try {
+      await expect(client.readResource({ uri: 'test://private' })).rejects.toMatchObject(generic);
+      await expect(client.readResource({ uri: 'test://templates/one' })).rejects.toMatchObject(generic);
+      await expect(client.listResources()).rejects.toMatchObject(generic);
+      await expect(client.getPrompt({ name: 'private_prompt', arguments: {} })).rejects.toMatchObject(generic);
+      await expect(client.readResource({ uri: 'test://missing' })).rejects.toMatchObject({
+        code: ProtocolErrorCode.InvalidParams,
+        message: 'Record was not found',
+        data: { uri: 'test://missing' },
+      });
+      await expect(client.readResource({ uri: 'test://conflict' })).rejects.toMatchObject({
+        code: ProtocolErrorCode.InternalError,
+        message: 'Record is locked',
+        data: { code: McpErrorCode.CONFLICT, details: { retry: true } },
+      });
+      await expect(client.readResource({ uri: 'test://protocol' })).rejects.toMatchObject({
+        code: ProtocolErrorCode.InvalidRequest,
+        message: 'deliberate protocol error',
+      });
+      await expect(client.getPrompt({ name: 'invalid_prompt', arguments: {} })).rejects.toMatchObject({
+        code: ProtocolErrorCode.InvalidParams,
+        data: { code: McpErrorCode.INVALID_INPUT },
+      });
+    } finally {
+      await connection.close();
+    }
+    expect(errors).toEqual(Array.from({ length: 8 }, () => 'MCP feature failed'));
+  });
+
   it('should apply tool transforms once and preserve strict object validation through the SDK', async () => {
     const handler = vi.fn((invocation: McpInvocation<{ value: number }, TestContext>) => jsonResult(invocation.input));
     const tool = defineTool<TestContext>()({
@@ -251,6 +552,14 @@ describe('MCP generic harness', () => {
         identity: { name: 'invalid-timeout', version: '1.0.0' },
         plugins: [],
         defaultTimeoutMs: 0,
+        createContext: () => ({}),
+      })
+    ).toThrow(McpConfigurationError);
+    expect(() =>
+      createMcpServer({
+        identity: { name: 'overflowing-timeout', version: '1.0.0' },
+        plugins: [],
+        defaultTimeoutMs: MAX_MCP_TIMEOUT_MS + 1,
         createContext: () => ({}),
       })
     ).toThrow(McpConfigurationError);
@@ -374,6 +683,7 @@ describe('MCP generic harness', () => {
           features: [protectedTool, limitedTool, slowTool, invalidOutputTool],
         }),
       ],
+      shutdownTimeoutMs: 0,
       createContext: () => ({ prefix: '' }),
     });
     const connection = await connectTestClient(app);
@@ -859,5 +1169,518 @@ describe('MCP generic harness', () => {
     await expect(app.start(defineTransport('unused', () => serverTransport))).rejects.toThrow('setup failed');
     expect(app.state).toBe(McpApplicationState.STOPPED);
     expect(events).toEqual(['context:create', 'setup:first', 'setup:second', 'dispose:first', 'context:dispose']);
+  });
+
+  it('should parse prompt arguments once through the SDK and report direct input errors', async () => {
+    const prompt = definePrompt<TestContext>()({
+      name: 'mark_value',
+      argsSchema: z.object({ value: z.string().overwrite((value) => `${value}!`) }),
+      handler: ({ input }) => ({ messages: [{ role: 'user', content: { type: 'text', text: input.value } }] }),
+    });
+    const app = createFeatureApplication([prompt]);
+    const connection = await connectTestClient(app);
+    try {
+      expect(await connection.client.getPrompt({ name: prompt.name, arguments: { value: 'x' } })).toMatchObject({
+        messages: [{ content: { text: 'x!' } }],
+      });
+      const [compiled] = app.listFeatures();
+      if (compiled.kind !== McpFeatureKind.PROMPT) throw new Error('Expected a prompt');
+      await expect(app.invokePrompt(compiled, {}, createRequestExtra())).rejects.toThrow(McpInputError);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it('should send clients only structured output that matches the published schema', async () => {
+    const tool = defineTool<TestContext>()({
+      name: 'loose_output',
+      description: 'Return extra properties and omit a default.',
+      inputSchema: z.object({}),
+      outputSchema: z.object({ id: z.number(), status: z.string().default('active') }),
+      handler: () => jsonResult({ id: 1, internal: true }),
+    });
+    const connection = await connectTestClient(createFeatureApplication([tool]));
+    try {
+      await connection.client.listTools();
+      const result = await connection.client.callTool({ name: tool.name, arguments: {} });
+      expect(result.structuredContent).toEqual({ id: 1, status: 'active' });
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it('should log underlying causes without sending them to clients', async () => {
+    const records: unknown[] = [];
+    const tool = defineTool<TestContext>()({
+      name: 'failing_upstream',
+      description: 'Fail with a private cause.',
+      inputSchema: z.object({}),
+      handler() {
+        throw new McpUpstreamError('Service unavailable', { cause: new Error('connection refused') });
+      },
+    });
+    const app = createMcpServer<TestContext>({
+      identity: { name: 'cause-server', version: '1.0.0' },
+      plugins: [definePlugin({ name: 'causes', version: '1.0.0', features: [tool] })],
+      createContext: () => ({ prefix: '' }),
+      logger: { ...createRecordingLogger([]), error: (_message, fields) => records.push(fields) },
+    });
+    const connection = await connectTestClient(app);
+    try {
+      const result = await connection.client.callTool({ name: tool.name, arguments: {} });
+      expect(JSON.stringify(result)).not.toContain('connection refused');
+      expect(records).toEqual([expect.objectContaining({ causes: ['Error: connection refused'] })]);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it('should share policy state between short-lived applications', async () => {
+    const counter = { calls: 0 };
+    const cached = defineTool<TestContext>()({
+      name: 'shared_read',
+      description: 'Count uncached reads.',
+      inputSchema: z.object({}),
+      annotations: { readOnlyHint: true },
+      policy: { cache: { ttlMs: 10_000 }, rateLimit: { maxRequests: 2, windowMs: 10_000 } },
+      handler() {
+        counter.calls += 1;
+        return jsonResult({ calls: counter.calls });
+      },
+    });
+    const policyStore = createPolicyStore();
+
+    /** Serves one call with a new application, as a stateless HTTP server does. */
+    const callOnce = async (name: string, clientId = 'one'): Promise<CallToolResult | InputRequiredResult> => {
+      const app = createMcpServer<TestContext>({
+        identity: { name, version: '1.0.0' },
+        plugins: [definePlugin({ name: 'shared', version: '1.0.0', features: [cached] })],
+        createContext: () => ({ prefix: '' }),
+        policyStore,
+      });
+      const connection = await connectTestClient(app);
+      try {
+        return await app.invokeTool(findTool(app, cached.name), {}, createRequestExtra([], clientId));
+      } finally {
+        await connection.close();
+      }
+    };
+
+    expect(await callOnce('first-server')).toMatchObject({ structuredContent: { calls: 1 } });
+    expect(await callOnce('first-server')).toMatchObject({ structuredContent: { calls: 1 } });
+    expect(await callOnce('first-server')).toMatchObject({
+      structuredContent: { error: { code: McpErrorCode.RATE_LIMITED } },
+    });
+    expect(await callOnce('first-server', 'two')).toMatchObject({ structuredContent: { calls: 2 } });
+    expect(await callOnce('second-server')).toMatchObject({ structuredContent: { calls: 3 } });
+    expect(() =>
+      createMcpServer<TestContext>({
+        identity: { name: 'conflict', version: '1.0.0' },
+        plugins: [],
+        createContext: () => ({ prefix: '' }),
+        policyStore,
+        cacheCapacity: 1,
+      })
+    ).toThrow(McpConfigurationError);
+  });
+});
+
+describe('MCP application shutdown', () => {
+  it('should stop once when the client disconnects', async () => {
+    const dispose = vi.fn();
+    const app = createMcpServer<TestContext>({
+      identity: { name: 'disconnect', version: '1.0.0' },
+      plugins: [definePlugin<TestContext>({ name: 'owner', version: '1.0.0', features: [], dispose })],
+      createContext: () => ({ prefix: '' }),
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await app.start(defineTransport('memory', () => serverTransport));
+    await clientTransport.close();
+    await vi.waitFor(() => {
+      expect(app.state).toBe(McpApplicationState.STOPPED);
+    });
+    await app.stop();
+    expect(dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('should dispose once when connecting fails', async () => {
+    const dispose = vi.fn();
+    const app = createMcpServer<TestContext>({
+      identity: { name: 'connect-failure', version: '1.0.0' },
+      plugins: [definePlugin<TestContext>({ name: 'owner', version: '1.0.0', features: [], dispose })],
+      createContext: () => ({ prefix: '' }),
+    });
+    const [, serverTransport] = InMemoryTransport.createLinkedPair();
+    serverTransport.start = (): Promise<never> => Promise.reject(new Error('connect failed'));
+    await expect(app.start(defineTransport('memory', () => serverTransport))).rejects.toThrow('connect failed');
+    expect(app.state).toBe(McpApplicationState.STOPPED);
+    expect(dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('should let running handlers finish before disposing their dependencies', async () => {
+    const events: string[] = [];
+    const cleanup = Promise.withResolvers<undefined>();
+    const tool = defineTool<TestContext>()({
+      name: 'slow_cleanup',
+      description: 'Clean up after shutdown is signalled.',
+      inputSchema: z.object({}),
+      async handler() {
+        await cleanup.promise;
+        events.push('handler finished');
+        return textResult('done');
+      },
+    });
+    const app = createMcpServer<TestContext>({
+      identity: { name: 'drain', version: '1.0.0' },
+      plugins: [definePlugin({ name: 'drain', version: '1.0.0', features: [tool] })],
+      createContext: () => ({ prefix: '' }),
+      disposeContext: (): void => {
+        events.push('context disposed');
+      },
+    });
+    await connectTestClient(app);
+    const call = app.invokeTool(findTool(app, tool.name), {}, createRequestExtra());
+    const stopped = app.stop();
+    cleanup.resolve(undefined);
+    await Promise.all([call, stopped]);
+    expect(events).toEqual(['handler finished', 'context disposed']);
+  });
+
+  it('should finish a running handler before disposal when the client disconnects', async () => {
+    const events: unknown[] = [];
+    const started = Promise.withResolvers<undefined>();
+    const tool = defineTool<TestContext>()({
+      name: 'interrupted_work',
+      description: 'Clean up after a disconnect.',
+      inputSchema: z.object({}),
+      async handler({ request }) {
+        const aborted = new Promise<void>((resolve) => {
+          request.signal.addEventListener('abort', () => {
+            resolve();
+          });
+        });
+        started.resolve(undefined);
+        await aborted;
+        await Promise.resolve();
+        events.push(request.signal.reason);
+        return textResult('done');
+      },
+    });
+    const app = createMcpServer<TestContext>({
+      identity: { name: 'interrupted', version: '1.0.0' },
+      plugins: [definePlugin({ name: 'interrupted', version: '1.0.0', features: [tool] })],
+      createContext: () => ({ prefix: '' }),
+      disposeContext: (): void => {
+        events.push('context disposed');
+      },
+    });
+    const { client } = await connectTestClient(app);
+    const call = client.callTool({ name: tool.name, arguments: {} });
+    const rejected = expect(call).rejects.toThrow('Connection closed');
+    await started.promise;
+    await client.close();
+    await rejected;
+    await vi.waitFor(() => {
+      expect(app.state).toBe(McpApplicationState.STOPPED);
+    });
+    expect(events).toEqual([expect.any(McpLifecycleError), 'context disposed']);
+  });
+
+  it('should stop waiting for a stuck handler after the shutdown timeout', async () => {
+    const warn = vi.fn();
+    const tool = defineTool<TestContext>()({
+      name: 'stuck_value',
+      description: 'Never settle.',
+      inputSchema: z.object({}),
+      handler: (): Promise<never> => new Promise<never>(() => undefined),
+    });
+    const app = createMcpServer<TestContext>({
+      identity: { name: 'stuck', version: '1.0.0' },
+      plugins: [definePlugin({ name: 'stuck', version: '1.0.0', features: [tool] })],
+      createContext: () => ({ prefix: '' }),
+      shutdownTimeoutMs: 5,
+      logger: { ...createRecordingLogger([]), warn },
+    });
+    await connectTestClient(app);
+    void app.invokeTool(findTool(app, tool.name), {}, createRequestExtra());
+    await app.stop();
+    expect(app.state).toBe(McpApplicationState.STOPPED);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([-1, Number.NaN, MAX_MCP_TIMEOUT_MS + 1])('should reject a shutdown timeout of %s', (shutdownTimeoutMs) => {
+    expect(() =>
+      createMcpServer<TestContext>({
+        identity: { name: 'invalid', version: '1.0.0' },
+        plugins: [],
+        createContext: () => ({ prefix: '' }),
+        shutdownTimeoutMs,
+      })
+    ).toThrow('shutdownTimeoutMs must be at least zero');
+  });
+});
+
+describe('MCP handler requests', () => {
+  it('should tell handlers why they were aborted', async () => {
+    const reasons: unknown[] = [];
+    const tool = defineTool<TestContext>()({
+      name: 'await_abort',
+      description: 'Record the abort reason.',
+      inputSchema: z.object({}),
+      policy: { timeoutMs: 50 },
+      async handler({ request }) {
+        await new Promise<void>((resolve) => {
+          request.signal.addEventListener('abort', () => {
+            resolve();
+          });
+        });
+        reasons.push(request.signal.reason);
+        return textResult('aborted');
+      },
+    });
+    const app = createFeatureApplication([tool]);
+    await connectTestClient(app);
+    const compiled = findTool(app, tool.name);
+    await app.invokeTool(compiled, {}, createRequestExtra());
+    const client = new AbortController();
+    const cancelled = app.invokeTool(compiled, {}, createRequestExtra(undefined, 'test-client', client.signal));
+    client.abort();
+    await cancelled;
+    const interrupted = app.invokeTool(compiled, {}, createRequestExtra());
+    await app.stop();
+    await interrupted;
+    expect(reasons).toEqual([
+      expect.any(McpTimeoutError),
+      expect.any(McpCancellationError),
+      expect.any(McpLifecycleError),
+    ]);
+  });
+
+  it('should pass input replaced by middleware without transforming it again', async () => {
+    const tool = defineTool<TestContext>()({
+      name: 'measure_text',
+      description: 'Return a text length.',
+      inputSchema: z.object({ text: z.string().transform((text) => text.length), tenant: z.string().default('none') }),
+      handler: ({ input }) => jsonResult({ ...input }),
+    });
+    const app = createMcpServer<TestContext>({
+      identity: { name: 'replace', version: '1.0.0' },
+      plugins: [definePlugin({ name: 'replace', version: '1.0.0', features: [tool] })],
+      createContext: () => ({ prefix: '' }),
+      middleware: [
+        async <TResult>(
+          invocation: McpMiddlewareInvocation<TestContext>,
+          next: () => Promise<TResult>
+        ): Promise<TResult> => {
+          invocation.input = Object.assign({}, invocation.input, { tenant: 'acme' });
+          return next();
+        },
+      ],
+    });
+    const connection = await connectTestClient(app);
+    try {
+      const result = await connection.client.callTool({ name: tool.name, arguments: { text: 'four' } });
+      expect(result.structuredContent).toEqual({ text: 4, tenant: 'acme' });
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it('should report progress only when it is requested and can be delivered', async () => {
+    const tool = defineTool<TestContext>()({
+      name: 'report_progress',
+      description: 'Report progress.',
+      inputSchema: z.object({}),
+      async handler({ request }) {
+        await request.reportProgress({ progress: 1, total: 2 });
+        return textResult('done');
+      },
+    });
+    const app = createFeatureApplication([tool]);
+    const connection = await connectTestClient(app);
+    const updates: unknown[] = [];
+    try {
+      await connection.client.callTool(
+        { name: tool.name, arguments: {} },
+        { onprogress: (update) => updates.push(update) }
+      );
+      expect(updates).toEqual([{ progress: 1, total: 2 }]);
+      const notify = vi.fn(() => Promise.reject(new Error('connection lost')));
+      const { signal } = new AbortController();
+      const compiled = findTool(app, tool.name);
+      expect(await app.invokeTool(compiled, {}, { mcpReq: { id: 1, signal, notify } })).toEqual(textResult('done'));
+      expect(notify).not.toHaveBeenCalled();
+      const requested = { mcpReq: { id: 2, signal, notify, _meta: { progressToken: 'token' } } };
+      expect(await app.invokeTool(compiled, {}, requested)).toEqual(textResult('done'));
+      expect(notify).toHaveBeenCalledTimes(1);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it('should ask an earlier-revision client for input without caching the answer', async () => {
+    const answerSchema = z.object({ name: z.string() });
+    const handler = vi.fn(
+      ({ request }: McpInvocation<Record<string, never>, TestContext>): CallToolResult | InputRequiredResult => {
+        const answer = acceptedContent(request.inputResponses, 'name', answerSchema);
+        if (answer) return textResult(`${answer.name} ${String(request.requestState)}`);
+        return inputRequired({
+          inputRequests: { name: inputRequired.elicit({ message: 'Name?', requestedSchema: answerSchema }) },
+          requestState: 'step-two',
+        });
+      }
+    );
+    const tool = defineTool<TestContext>()({
+      name: 'ask_name',
+      description: 'Ask for a name.',
+      inputSchema: z.object({}),
+      annotations: { readOnlyHint: true },
+      policy: { cache: { ttlMs: 10_000 } },
+      handler,
+    });
+    const app = createFeatureApplication([tool]);
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await app.start(defineTransport('memory', () => serverTransport));
+    const client = new Client({ name: 'answers', version: '1.0.0' }, { capabilities: { elicitation: { form: {} } } });
+    client.setRequestHandler('elicitation/create', () => ({ action: 'accept', content: { name: 'Ada' } }));
+    await client.connect(clientTransport);
+    try {
+      const first = await client.callTool({ name: tool.name, arguments: {} });
+      expect(first.content).toEqual([{ type: 'text', text: 'Ada step-two' }]);
+      await client.callTool({ name: tool.name, arguments: {} });
+      expect(handler).toHaveBeenCalledTimes(4);
+    } finally {
+      await client.close();
+      await app.stop();
+    }
+  });
+});
+
+describe('MCP identical reads', () => {
+  /**
+   * Starts an application with one cached tool.
+   * @param handler - Handler under test.
+   * @returns The application and a function that calls the tool.
+   */
+  async function createCachedRead(
+    handler: (signal: AbortSignal) => Promise<CallToolResult>
+  ): Promise<ICachedReadFixture> {
+    const tool = defineTool<TestContext>()({
+      name: 'shared_read',
+      description: 'Read a shared value.',
+      inputSchema: z.object({}),
+      annotations: { readOnlyHint: true },
+      policy: { cache: { ttlMs: 10_000 } },
+      handler: ({ request }) => handler(request.signal),
+    });
+    const app = createFeatureApplication([tool]);
+    const connection = await connectTestClient(app);
+    const call = (signal?: AbortSignal): Promise<CallToolResult | InputRequiredResult> =>
+      app.invokeTool(findTool(app, tool.name), {}, createRequestExtra(undefined, 'test-client', signal));
+    return { connection, call };
+  }
+
+  it('should run the handler once for simultaneous identical reads', async () => {
+    const value = Promise.withResolvers<CallToolResult>();
+    const handler = vi.fn(() => value.promise);
+    const { call, connection } = await createCachedRead(handler);
+    const calls = [call(), call(), call()];
+    value.resolve(textResult('value'));
+    expect(await Promise.all(calls)).toEqual([textResult('value'), textResult('value'), textResult('value')]);
+    expect(handler).toHaveBeenCalledTimes(1);
+    await connection.close();
+  });
+
+  it('should run the handler once for applications that share a policy store', async () => {
+    const value = Promise.withResolvers<CallToolResult>();
+    const handler = vi.fn(() => value.promise);
+    const tool = defineTool<TestContext>()({
+      name: 'shared_read',
+      description: 'Read a shared value.',
+      inputSchema: z.object({}),
+      annotations: { readOnlyHint: true },
+      policy: { cache: { ttlMs: 10_000 } },
+      handler,
+    });
+    const policyStore = createPolicyStore();
+    const apps = [1, 2].map(() =>
+      createMcpServer<TestContext>({
+        identity: { name: 'shared', version: '1.0.0' },
+        plugins: [definePlugin({ name: 'shared', version: '1.0.0', features: [tool] })],
+        createContext: () => ({ prefix: '' }),
+        policyStore,
+      })
+    );
+    const connections = await Promise.all(apps.map((app) => connectTestClient(app)));
+    const calls = apps.map((app) => app.invokeTool(findTool(app, tool.name), {}, createRequestExtra()));
+    value.resolve(textResult('value'));
+    expect(await Promise.all(calls)).toEqual([textResult('value'), textResult('value')]);
+    expect(handler).toHaveBeenCalledTimes(1);
+    await Promise.all(connections.map((connection) => connection.close()));
+  });
+
+  it('should run waiting reads after the first one fails', async () => {
+    const value = Promise.withResolvers<CallToolResult>();
+    const handler = vi.fn(() => Promise.resolve(textResult('value')));
+    handler.mockImplementationOnce(() => value.promise);
+    const { call, connection } = await createCachedRead(handler);
+    const calls = [call(), call(), call()];
+    value.reject(new Error('failed'));
+    const results = await Promise.all(calls);
+    expect(results.map((result) => result.isError === true)).toEqual([true, false, false]);
+    expect(handler).toHaveBeenCalledTimes(3);
+    await connection.close();
+  });
+
+  it('should release callers when they or the running read are cancelled', async () => {
+    const stuck = Promise.withResolvers<CallToolResult>();
+    const handler = vi.fn(() => Promise.resolve(textResult('value')));
+    handler.mockImplementationOnce(() => stuck.promise);
+    const { call, connection } = await createCachedRead(handler);
+    const leader = new AbortController();
+    const waiter = new AbortController();
+    const leading = call(leader.signal);
+    const cancelled = call(waiter.signal);
+    const waiting = call();
+    waiter.abort();
+    expect(await cancelled).toMatchObject({ structuredContent: { error: { code: McpErrorCode.CANCELLED } } });
+    leader.abort();
+    expect(await waiting).toEqual(textResult('value'));
+    stuck.resolve(textResult('late'));
+    expect(await leading).toMatchObject({ structuredContent: { error: { code: McpErrorCode.CANCELLED } } });
+    expect(await call()).toEqual(textResult('value'));
+    await connection.close();
+  });
+});
+
+describe('MCP startup cleanup', () => {
+  it('should reject calls that arrive while a failed startup is cleaned up', async () => {
+    const handler = vi.fn(() => textResult('ran'));
+    const tool = defineTool<TestContext>()({
+      name: 'late_call',
+      description: 'Must not use disposed dependencies.',
+      inputSchema: z.object({}),
+      handler,
+    });
+    const results: unknown[] = [];
+    const app: McpApplication<TestContext> = createMcpServer<TestContext>({
+      identity: { name: 'late', version: '1.0.0' },
+      plugins: [
+        definePlugin({
+          name: 'late',
+          version: '1.0.0',
+          features: [tool],
+          async dispose() {
+            results.push(await app.invokeTool(findTool(app, tool.name), {}, createRequestExtra()));
+          },
+        }),
+      ],
+      createContext: () => ({ prefix: '' }),
+    });
+    const [transport] = InMemoryTransport.createLinkedPair();
+    vi.spyOn(transport, 'start').mockRejectedValueOnce(new Error('offline'));
+    await expect(app.start({ name: 'offline', create: () => transport })).rejects.toThrow('offline');
+    expect(results).toMatchObject([{ isError: true }]);
+    expect(handler).not.toHaveBeenCalled();
   });
 });

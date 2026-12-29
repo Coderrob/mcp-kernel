@@ -17,7 +17,8 @@ import type { CallToolResult } from '@modelcontextprotocol/server';
 import { McpContentType } from '../shared/constants/mcp-protocol.js';
 import { McpErrorCode, McpHarnessError } from './errors.js';
 
-const JSON_INDENT_SPACES = 2;
+/** Message returned for failures whose cause must stay private. */
+export const UNEXPECTED_ERROR_MESSAGE = 'An unexpected error occurred';
 
 /**
  * Creates an MCP error result with structured error metadata.
@@ -41,6 +42,8 @@ export function errorResult(
 
 /**
  * Creates an MCP result containing both JSON text and structured content.
+ *
+ * Use JSON-compatible values. BigInt values are readable in the text block but cannot be sent as structured content.
  * @param value - The object to serialize.
  * @returns An MCP tool result containing the supplied value.
  */
@@ -61,7 +64,7 @@ export function mapToolError(error: unknown, requestId: string): CallToolResult 
   if (error instanceof McpHarnessError) {
     return errorResult(error.code, error.message, error.details);
   }
-  return errorResult(McpErrorCode.INTERNAL_ERROR, 'An unexpected error occurred', { requestId });
+  return errorResult(McpErrorCode.INTERNAL_ERROR, UNEXPECTED_ERROR_MESSAGE, { requestId });
 }
 
 /**
@@ -73,8 +76,7 @@ function stringify(value: unknown): string {
   return JSON.stringify(
     value,
     /** Serializes bigint values without losing precision. */ (_key: string, nested: unknown): unknown =>
-      typeof nested === 'bigint' ? nested.toString() : nested,
-    JSON_INDENT_SPACES
+      typeof nested === 'bigint' ? nested.toString() : nested
   );
 }
 

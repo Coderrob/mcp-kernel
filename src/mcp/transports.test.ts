@@ -13,7 +13,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 import { InMemoryTransport } from '@modelcontextprotocol/server';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { McpTransportName } from '../shared/constants/mcp-protocol.js';
 import { defineTransport, stdioTransport } from './transports.js';
@@ -31,5 +31,15 @@ describe('MCP transports', () => {
     const factory = stdioTransport();
     expect(factory.name).toBe(McpTransportName.STDIO);
     expect(factory.create()).not.toBe(factory.create());
+  });
+
+  it('should close a stdio transport when the client closes stdin', async () => {
+    const transport = stdioTransport().create();
+    const onclose = vi.fn();
+    transport.onclose = onclose;
+    await transport.start();
+    process.stdin.emit('end');
+    process.stdin.emit('end');
+    expect(onclose).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,0 +1,39 @@
+version: 2
+
+# One group spans every ecosystem, so routine updates arrive as a single pull request.
+multi-ecosystem-groups:
+  all-dependencies:
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: America/Chicago
+    commit-message:
+      prefix: deps
+      include: scope
+
+updates:
+  - package-ecosystem: npm
+    directory: /
+    patterns:
+      - "*"
+    multi-ecosystem-group: all-dependencies
+    open-pull-requests-limit: 1
+    cooldown:
+      default-days: 12
+  - package-ecosystem: github-actions
+    directory: /
+    patterns:
+      - "*"
+    multi-ecosystem-group: all-dependencies
+    open-pull-requests-limit: 1
+    cooldown:
+      default-days: 12
+  - package-ecosystem: pip
+    directory: /
+    patterns:
+      - "*"
+    multi-ecosystem-group: all-dependencies
+    open-pull-requests-limit: 1
+    cooldown:
+      default-days: 12

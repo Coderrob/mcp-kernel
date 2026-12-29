@@ -27,8 +27,6 @@ const expectedFiles = [
   'CHANGELOG.md',
   'LICENSE',
   'README.md',
-  'dist/index.cjs',
-  'dist/index.cjs.map',
   'dist/index.d.ts',
   'dist/index.mjs',
   'dist/index.mjs.map',

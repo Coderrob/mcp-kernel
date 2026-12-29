@@ -4,15 +4,13 @@ MCP Kernel is a library that a consuming application uses to define and run an M
 
 ## Install
 
-Use Node.js 24.15 or newer and TypeScript with NodeNext module resolution for an ESM application. Install MCP Kernel with the v2 SDK peers and Zod 4.2 or newer:
+Use Node.js 24.15 or newer and TypeScript with NodeNext module resolution for an ESM application. Install MCP Kernel with the MCP SDK server and client packages, version 2.1 or newer, and Zod 4.2 or newer:
 
 ```bash
-npm install @coderrob/mcp-kernel@^0.2.0 @modelcontextprotocol/server@^2 @modelcontextprotocol/client@^2 zod@^4.2.0
+npm install @coderrob/mcp-kernel @modelcontextprotocol/server@^2.1.0 @modelcontextprotocol/client@^2.1.0 zod@^4.2.0
 ```
 
 The test example below uses Vitest; install it as a development dependency in the consuming project if you use that runner.
-
-If you are upgrading from `0.1.x`, replace the v1 `@modelcontextprotocol/sdk` peer with the v2 server and client packages and upgrade Zod 3 to 4. See the [v0.1.1 README](https://github.com/Coderrob/mcp-kernel/blob/v0.1.1/README.md) for the older dependency requirements.
 
 ## Define an application factory
 
@@ -20,7 +18,7 @@ Keep definitions and application construction separate from process startup. The
 
 ```typescript
 // src/greeting.ts
-import { createMcpServer, definePlugin, defineTool, jsonResult } from '@coderrob/mcp-kernel';
+import { createMcpServer, definePlugin, defineTool, jsonResult, type McpPolicyStore } from '@coderrob/mcp-kernel';
 import { z } from 'zod';
 
 interface AppContext {
@@ -36,8 +34,9 @@ const hello = defineTool<AppContext>()({
   handler: ({ input, context }) => jsonResult({ message: `${context.greeting}, ${input.name}` }),
 });
 
-export function createGreetingApp() {
+export function createGreetingApp(options: { policyStore?: McpPolicyStore } = {}) {
   return createMcpServer<AppContext>({
+    ...options,
     identity: { name: 'greeting-server', version: '1.0.0' },
     plugins: [definePlugin({ name: 'greetings', version: '1.0.0', features: [hello] })],
     createContext: () => ({ greeting: 'Hello' }),
@@ -46,6 +45,10 @@ export function createGreetingApp() {
 ```
 
 `defineTool` infers `input.name` from its Zod schema. The output schema checks successful structured results. Plugins group features and may add setup and disposal hooks. The application creates one context for its lifetime; handlers receive that context and request metadata.
+
+Plugin and feature names have 2 to 128 characters. They start with a letter and continue with letters, digits, `_`, `.`, or `-`. Tool names, prompt names, and resource names must each be unique across all plugins; resources and resource templates share one set of names. `createMcpServer` immediately rejects invalid or duplicate names, invalid or duplicate resource URIs, and schemas that cannot be published as JSON Schema.
+
+The optional `policyStore` matters only for [HTTP servers](transports.md#serve-http), which create an application per request or session.
 
 ## Start a stdio server
 
@@ -61,13 +64,15 @@ const app = createGreetingApp();
 await app.start(stdioTransport());
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-  process.once(signal, () => {
-    void app.stop(signal);
-  });
+  process.once(signal, () => void app.stop(signal));
 }
 ```
 
-Stdio reserves stdout for MCP messages. Send logs to stderr with `createStderrLogger`, and keep secrets out of free-form log messages. `stop` closes the SDK server and disposes initialized plugins and application context. It is terminal: create another application instance to restart.
+`stop` signals running handlers and waits up to 5 seconds for them, then closes the SDK server and disposes initialized plugins and the application context. The kernel calls it when the client disconnects; the entry point adds termination signals. Stopping is final: create another application instance to restart.
+
+This server supports protocol revision `2025-11-25` and earlier. [Transports](transports.md#serve-stdio) shows how to support `2026-07-28` too.
+
+Stdio reserves stdout for MCP messages. Send logs to stderr with `createStderrLogger`, and keep secrets out of free-form log messages. To serve HTTP instead, see [Transports](transports.md#serve-http).
 
 ## Test through the protocol
 
@@ -91,10 +96,80 @@ it('greets a caller through MCP', async () => {
 });
 ```
 
-This exercises SDK registration, input validation, invocation, result conversion, and cleanup. Add tests in the consuming application for its actual stdio or HTTP startup, authentication, and service integrations.
+This exercises SDK registration, input validation, invocation, result conversion, and cleanup. It does not serialize messages, so add a test of the real stdio or HTTP entry point as well.
 
-## Add more capabilities
+### Test a tool that requires scopes
 
-`defineResource` registers a fixed URI; `defineResourceTemplate` registers a parameterized URI and optional lister. Their handlers return native MCP resource results. `definePrompt<Context>()` infers prompt arguments from a Zod object of required or optional strings and returns native MCP prompt messages.
+The in-memory client is unauthenticated, so a tool with `requiredScopes` returns `AUTHENTICATION_REQUIRED`. Connect as above, then invoke the tool directly with the identity your transport would supply:
 
-Use `app.manifest()` to inspect deterministic plugin and feature metadata without starting a transport. Use `app.listFeatures()` when tooling needs the compiled definitions. See [Architecture](architecture.md) for ownership boundaries and [Runtime and policies](runtime.md) for middleware, authorization, caching, and cancellation.
+```typescript
+import { type McpApplication, McpFeatureKind } from '@coderrob/mcp-kernel';
+
+export async function callAs<TContext>(app: McpApplication<TContext>, name: string, scopes: string[]) {
+  const tool = app.listFeatures().find((entry) => entry.feature.name === name);
+  if (tool?.kind !== McpFeatureKind.TOOL) throw new Error(`Unknown tool '${name}'`);
+  return app.invokeTool(
+    tool,
+    {},
+    {
+      mcpReq: { id: 'test', signal: new AbortController().signal },
+      http: { authInfo: { token: 'test-token', clientId: 'test-client', scopes } },
+    }
+  );
+}
+```
+
+## Add resources and prompts
+
+A resource has a fixed URI, and a resource template has variables in its URI. Both return native MCP resource contents. A prompt accepts required or optional string arguments and returns messages.
+
+```typescript
+import { definePrompt, defineResource, defineResourceTemplate, McpNotFoundError } from '@coderrob/mcp-kernel';
+import { z } from 'zod';
+
+interface AppContext {
+  greeting: string;
+}
+
+const languages = new Map([['en', 'Hello']]);
+
+export const status = defineResource<AppContext>({
+  name: 'server_status',
+  uri: 'greetings://status',
+  mimeType: 'text/plain',
+  handler: ({ input }) => ({ contents: [{ uri: input.uri.href, text: 'ready' }] }),
+});
+
+export const language = defineResourceTemplate<AppContext>({
+  name: 'greeting_by_language',
+  uriTemplate: 'greetings://languages/{code}',
+  handler: ({ input }) => {
+    const text = languages.get(String(input.variables['code']));
+    if (text === undefined) throw new McpNotFoundError('Greeting');
+    return { contents: [{ uri: input.uri.href, text }] };
+  },
+});
+
+export const introduce = definePrompt<AppContext>()({
+  name: 'introduce_person',
+  description: 'Ask for an introduction.',
+  argsSchema: z.object({ name: z.string(), tone: z.string().optional() }),
+  handler: ({ input }) => ({
+    messages: [
+      {
+        role: 'user',
+        content: { type: 'text', text: `Introduce ${input.name} in a ${input.tone ?? 'friendly'} tone.` },
+      },
+    ],
+  }),
+});
+```
+
+Add them to a plugin's `features` next to its tools. An optional `list` function on a template lets clients discover concrete resources.
+
+## Next steps
+
+- `app.manifest()` describes the server, plugins, features, and schemas without starting a transport. `app.listFeatures()` returns the compiled definitions.
+- [Runtime and policies](runtime.md) covers progress, user input, identity, middleware, authorization, caching, timeouts, and errors.
+- [Transports](transports.md) covers HTTP, sessions, and supported protocol revisions.
+- [Architecture](architecture.md) explains what the kernel owns and where to extend it.
