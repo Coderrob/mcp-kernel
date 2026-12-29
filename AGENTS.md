@@ -26,7 +26,6 @@ Read the relevant guide before changing its behavior, then verify details in the
 | How do identity, scopes, caching, timeouts, and errors work?     | [Runtime and policies](docs/runtime.md)                                           |
 | How do I serve stdio or HTTP, and which protocol revisions work? | [Transports](docs/transports.md)                                                  |
 | How do I install, validate, build docs, or release?              | [Development](docs/development.md), [package scripts](package.json)               |
-| What did the initial review cover?                               | [Audit](docs/audit.md); historical evidence, not proof of current checks          |
 | Where is documentation navigation configured?                    | [mkdocs.yml](mkdocs.yml)                                                          |
 
 Keep README examples and the relevant guide consistent with public API changes. Add new guide pages to `mkdocs.yml`. Link directly to the relevant repository document in explanations; do not duplicate entire guides here. For dependency APIs, consult the installed version's types and official documentation, and check compatibility against `package.json` and `yarn.lock`.

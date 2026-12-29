@@ -42,6 +42,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Removed
 
 - Remove the obsolete `module` package field; `exports` selects the ES module build.
+- Remove the outdated September 2026 audit from the documentation.
 
 ### Fixed
 
