@@ -3,6 +3,7 @@ version: 2
 # One group spans every ecosystem, so routine updates arrive as a single pull request.
 multi-ecosystem-groups:
   all-dependencies:
+    open-pull-requests-limit: 1
     schedule:
       interval: weekly
       day: monday
@@ -18,7 +19,6 @@ updates:
     patterns:
       - "*"
     multi-ecosystem-group: all-dependencies
-    open-pull-requests-limit: 1
     cooldown:
       default-days: 12
   - package-ecosystem: github-actions
@@ -26,7 +26,6 @@ updates:
     patterns:
       - "*"
     multi-ecosystem-group: all-dependencies
-    open-pull-requests-limit: 1
     cooldown:
       default-days: 12
   - package-ecosystem: pip
@@ -34,6 +33,5 @@ updates:
     patterns:
       - "*"
     multi-ecosystem-group: all-dependencies
-    open-pull-requests-limit: 1
     cooldown:
       default-days: 12
