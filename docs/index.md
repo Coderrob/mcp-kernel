@@ -8,13 +8,14 @@ Version `0.2.0` uses the MCP TypeScript SDK v2 server and client packages and Zo
 
 ## Choose your next step
 
-| Goal                                                                                   | Guide                                 |
-| -------------------------------------------------------------------------------------- | ------------------------------------- |
-| Create a server and test it through MCP                                                | [Getting started](getting-started.md) |
-| Understand what the kernel owns                                                        | [Architecture](architecture.md)       |
-| Configure middleware, authorization scopes, caching, rate limits, timeouts, and errors | [Runtime and policies](runtime.md)    |
-| Verify, package, or release a change                                                   | [Development](development.md)         |
+| Goal                                                                               | Guide                                 |
+| ---------------------------------------------------------------------------------- | ------------------------------------- |
+| Create a server and test it through MCP                                            | [Getting started](getting-started.md) |
+| Serve stdio or HTTP and check protocol compatibility                               | [Transports](transports.md)           |
+| Understand what the kernel owns                                                    | [Architecture](architecture.md)       |
+| Configure identity, middleware, scopes, caching, rate limits, timeouts, and errors | [Runtime and policies](runtime.md)    |
+| Verify, package, or release a change                                               | [Development](development.md)         |
 
-The supported consumer import path is `@coderrob/mcp-kernel`. The package provides ESM, CommonJS, and bundled TypeScript declarations. It requires Node.js 24.15 or newer on this branch.
+The supported consumer import path is `@coderrob/mcp-kernel`. The package provides ESM, CommonJS, and bundled TypeScript declarations. It requires Node.js 24.15 or newer.
 
 The [audit](audit.md) records historical review findings and verification limits; use current tests and CI to assess the latest code. The package is licensed under [GPL-3.0-only](https://github.com/Coderrob/mcp-kernel/blob/main/LICENSE).

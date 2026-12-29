@@ -25,6 +25,20 @@ yarn verify
 
 `verify` builds before running tests so its coverage report remains available. Standalone `build` cleans generated distribution and coverage directories. Run `yarn test` after a standalone build when retaining a coverage report is needed. Consumer and package checks require an existing build.
 
+## Dependencies
+
+Dependabot checks npm packages, GitHub Actions, and the documentation requirements every Monday. One group combines all three into a single pull request, only one stays open at a time, and a release must be 12 days old before it is proposed. Security updates are not subject to that delay.
+
+For a manual upgrade, use `yarn up <package>@<range>`. Direct upgrades leave transitive versions in place, so refresh those with `yarn up -R '*' '@*/*'` and check the result with `yarn npm audit --all --recursive`. Yarn rejects versions published within the last 24 hours; choose an older release rather than bypassing that gate.
+
+Some packages must stay below their latest major version:
+
+| Package       | Held at | Reason                                                                                            |
+| ------------- | ------- | ------------------------------------------------------------------------------------------------- |
+| `typescript`  | 5.x     | `madge` and the zero-tolerance ESLint plugin accept only 5.x, and typescript-eslint stops at 6.0. |
+| `rollup`      | 4.x     | `rollup-plugin-dts` does not accept 5.x.                                                          |
+| `@types/node` | 24.x    | The types match the oldest supported Node.js major version.                                       |
+
 ## Documentation
 
 Internal imports reference the module that defines each symbol. Re-exports are limited to `src/index.ts`, the package's public entry point; ESLint enforces this boundary for production source.

@@ -32,7 +32,8 @@ export function composeMiddleware<TContext, TResult>(
   for (let index = middleware.length - 1; index >= 0; index -= 1) {
     const current = middleware[index];
     const downstream = next;
-    next = /** Performs the next operation for the callback. */ (): Promise<TResult> => current(invocation, downstream);
+    next = /** Runs this middleware around the remaining chain. */ (): Promise<TResult> =>
+      current(invocation, downstream);
   }
   return next();
 }

@@ -28,12 +28,15 @@ export const DEFAULT_MCP_CACHE_CAPACITY = 1000;
 /** Default maximum number of principal-specific rate-limit records retained by one application. */
 export const DEFAULT_MCP_RATE_LIMIT_CAPACITY = 10_000;
 
-/** MCP content block kinds emitted by the harness result helpers. */
+/** Longest supported timeout. Node.js timers overflow above this signed 32-bit limit and fire immediately. */
+export const MAX_MCP_TIMEOUT_MS = 2_147_483_647;
+
+/** MCP content block kinds emitted by the kernel result helpers. */
 export enum McpContentType {
   TEXT = 'text',
 }
 
-/** Closed set of feature kinds supported by the MCP harness. */
+/** Closed set of feature kinds supported by the MCP kernel. */
 export enum McpFeatureKind {
   TOOL = 'tool',
   RESOURCE = 'resource',

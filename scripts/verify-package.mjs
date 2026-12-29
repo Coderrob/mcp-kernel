@@ -29,6 +29,7 @@ const expectedFiles = [
   'README.md',
   'dist/index.cjs',
   'dist/index.cjs.map',
+  'dist/index.d.cts',
   'dist/index.d.ts',
   'dist/index.mjs',
   'dist/index.mjs.map',

@@ -66,7 +66,7 @@ describe('connectTestClient', () => {
     try {
       await expect(connection.close()).rejects.toThrow('close failed');
       expect(app.state).toBe(McpApplicationState.STOPPED);
-      expect(disposeContext).toHaveBeenCalledWith(undefined);
+      expect(disposeContext).toHaveBeenNthCalledWith(1, undefined);
       expect(disposePlugin).toHaveBeenCalledTimes(1);
     } finally {
       close.mockRestore();

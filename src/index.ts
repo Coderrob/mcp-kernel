@@ -17,6 +17,7 @@ export * from './mcp/application.js';
 export * from './mcp/definitions.js';
 export * from './mcp/errors.js';
 export * from './mcp/middleware.js';
+export * from './mcp/policy-store.js';
 export * from './mcp/registry.js';
 export * from './mcp/results.js';
 export * from './mcp/testing.js';

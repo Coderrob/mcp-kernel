@@ -78,14 +78,16 @@ describe('registerSdkFeatures', () => {
     registerSdkFeatures(server, compiled, runtime);
 
     expect(registerTool).toHaveBeenCalledTimes(1);
-    expect(registerTool).toHaveBeenCalledWith(
+    expect(registerTool).toHaveBeenNthCalledWith(
+      1,
       'read_value',
       expect.objectContaining({ inputSchema: toolInputSchema, outputSchema: toolOutputSchema }),
       expect.any(Function)
     );
     expect(registerResource).toHaveBeenCalledTimes(3);
     expect(registerPrompt).toHaveBeenCalledTimes(1);
-    expect(registerPrompt).toHaveBeenCalledWith(
+    expect(registerPrompt).toHaveBeenNthCalledWith(
+      1,
       'explain_prompt',
       expect.objectContaining({ argsSchema: promptArgsSchema }),
       expect.any(Function)

@@ -53,15 +53,29 @@ const app = createMcpServer<AppContext>({
 });
 
 await app.start(stdioTransport());
+process.stdin.once('end', () => void app.stop('client-disconnected'));
 ```
 
-Use [Getting started](docs/getting-started.md) for a complete server entry point and a protocol test that creates a separate application instance. Stdio reserves stdout for MCP messages; write operational logs to stderr. A consuming application owns its service dependencies and calls `app.stop()` during shutdown.
+[Getting started](docs/getting-started.md) turns this into a complete project with signal handling and a protocol test.
+
+## Before you deploy
+
+| Topic             | What to know                                                                                                                                                                                                  |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Protocol revision | Servers support MCP revision `2025-11-25` and earlier supported revisions, but not yet `2026-07-28`. See [protocol revisions](docs/transports.md#protocol-revisions).                                         |
+| Connections       | One application serves one connection. HTTP servers create an application per request or per session. See [Serve HTTP](docs/transports.md#serve-http).                                                        |
+| Shutdown          | A client disconnect does not stop the application. Call `app.stop()` to dispose plugins and context.                                                                                                          |
+| Identity          | Your application verifies tokens. The principal ID is the OAuth client ID, which users of the same client share. See [Caller identity](docs/runtime.md#caller-identity) before caching user-specific results. |
+| Authorization     | `requiredScopes` protects tools only, and always fails over stdio. Protect resources and prompts in [middleware](docs/runtime.md#middleware).                                                                 |
+| Cache and limits  | State lives in one process. HTTP servers must share a `policyStore` for it to outlast a request. See [Capacity and scale](docs/runtime.md#capacity-and-scale).                                                |
+| Errors            | Clients see messages from typed `McpHarnessError` failures. Other failures are hidden behind a request ID and written to your logger.                                                                         |
 
 ## Explore the package
 
-- [Getting started](docs/getting-started.md) covers installation from this branch, server startup, and a working protocol test.
+- [Getting started](docs/getting-started.md) builds and tests a server, then adds resources and prompts.
+- [Transports](docs/transports.md) covers stdio, HTTP, sessions, disconnects, and protocol revisions.
+- [Runtime and policies](docs/runtime.md) covers identity, middleware, tool policies, output, errors, and logging.
 - [Architecture](docs/architecture.md) explains the SDK boundary, feature compilation, and cleanup ownership.
-- [Runtime and policies](docs/runtime.md) covers middleware, scopes, timeouts, caching, results, and cancellation.
 - [Development](docs/development.md) covers verification, documentation builds, and releases.
 
 The package root exports `createMcpServer`, feature and plugin builders, middleware helpers, result and error types, transport factories, `connectTestClient`, logging helpers, and their named contracts. The [public export file](src/index.ts) is the authoritative API list.

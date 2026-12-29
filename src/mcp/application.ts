@@ -19,14 +19,10 @@ import type {
   ReadResourceResult,
 } from '@modelcontextprotocol/server';
 import { McpServer } from '@modelcontextprotocol/server';
-import { ZodError } from 'zod';
+import { type z, ZodError } from 'zod';
 
-import {
-  DEFAULT_MCP_CACHE_CAPACITY,
-  DEFAULT_MCP_RATE_LIMIT_CAPACITY,
-  McpApplicationState,
-  McpFeatureKind,
-} from '../shared/constants/mcp-protocol.js';
+import { MAX_MCP_TIMEOUT_MS, McpApplicationState, McpFeatureKind } from '../shared/constants/mcp-protocol.js';
+import { describeCauses } from '../shared/logging/failure-causes.js';
 import { noopLogger } from '../shared/logging/logger.js';
 import type { Logger } from '../types/logging.js';
 import type {
@@ -41,6 +37,7 @@ import type {
   McpManifest,
   McpMiddlewareInvocation,
   McpPluginLifecycle,
+  McpPolicyStore,
   McpPrincipal,
   McpRequestContext,
   McpTransportFactory,
@@ -56,13 +53,14 @@ import {
   McpInputError,
   McpLifecycleError,
   McpOutputError,
-  McpRateLimitError,
   McpTimeoutError,
 } from './errors.js';
 import { composeMiddleware } from './middleware.js';
+import { createPolicyStore } from './policy-store.js';
 import { McpRegistry } from './registry.js';
 import { mapToolError } from './results.js';
 import { registerSdkFeatures } from './sdk-adapter.js';
+import { createCacheKey } from './tool-cache.js';
 
 const ABORT_EVENT_NAME = 'abort';
 const DEFAULT_STOP_REASON = 'requested';
@@ -71,49 +69,18 @@ const STARTUP_FAILURE_REASON = 'startup-failure';
 const UNSTARTED_TRANSPORT_NAME = 'not-started';
 
 /**
- * Returns bounded map state containing a newly inserted entry.
- * @param entries - Existing bounded state.
- * @param entry - New key and value pair.
- * @param capacity - Maximum retained entry count.
- * @param isExpired - Determines whether an existing entry can be discarded.
- * @returns Map state with expired and oldest excess entries removed.
+ * Selects the shared policy store or creates a private one.
+ * @param options - Application options.
+ * @returns State used by cache and rate-limit policies.
+ * @throws {McpConfigurationError} When capacities are invalid or accompany a shared store.
  */
-function insertBoundedMapEntry<TKey, TValue>(
-  entries: ReadonlyMap<TKey, TValue>,
-  entry: readonly [TKey, TValue],
-  capacity: number,
-  isExpired: (value: TValue) => boolean
-): Map<TKey, TValue> {
-  const [key, value] = entry;
-  const activeEntries = Array.from(entries).filter(
-    /** Retains live entries other than the key being inserted. */ ([entryKey, entryValue]) =>
-      entryKey !== key && !isExpired(entryValue)
-  );
-  const retainedEntries = activeEntries.slice(Math.max(0, activeEntries.length - capacity + 1));
-  return new Map([...retainedEntries, [key, value]]);
-}
-
-/**
- * Validates a configurable in-memory state capacity.
- * @param value - Configured capacity.
- * @param optionName - Option name used in the diagnostic.
- * @throws {McpConfigurationError} When the capacity is not a positive integer.
- */
-function validateCapacity(value: number, optionName: string): void {
-  if (!Number.isSafeInteger(value) || value <= 0) {
-    throw new McpConfigurationError(`${optionName} must be a positive integer`);
+function resolvePolicyStore<TContext>(options: Readonly<CreateMcpServerOptions<TContext>>): McpPolicyStore {
+  const { policyStore, cacheCapacity, rateLimitCapacity } = options;
+  if (!policyStore) return createPolicyStore({ cacheCapacity, rateLimitCapacity });
+  if (cacheCapacity !== undefined || rateLimitCapacity !== undefined) {
+    throw new McpConfigurationError('Set capacities on the shared policyStore instead of the application');
   }
-}
-
-interface CacheEntry {
-  expiresAt: number;
-  result: CallToolResult;
-  tags: readonly string[];
-}
-
-interface RateLimitEntry {
-  count: number;
-  resetsAt: number;
+  return policyStore;
 }
 
 interface InvocationCancellation {
@@ -121,10 +88,17 @@ interface InvocationCancellation {
   dispose(): void;
 }
 
+/** Wraps an in-progress lifecycle operation so a concurrent caller can wait for it. */
+interface PendingOperation {
+  completed: Promise<void>;
+}
+
 /**
- * Builds principal.
- * @param extra - The extra.
- * @returns The operation result.
+ * Derives the request principal from authentication metadata verified by the transport.
+ *
+ * The principal ID is the OAuth client ID, which identifies a client application rather than an individual user.
+ * @param extra - SDK request metadata.
+ * @returns The caller's identity and scopes, or undefined for an unauthenticated request.
  */
 function buildPrincipal(extra: Readonly<SdkRequestExtra>): McpPrincipal | undefined {
   const auth = extra.http?.authInfo;
@@ -136,44 +110,24 @@ function buildPrincipal(extra: Readonly<SdkRequestExtra>): McpPrincipal | undefi
   };
 }
 
-/**
- * Performs the stable value operation.
- * @param value - The value to process.
- * @returns The operation result.
- */
-function stableValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(stableValue);
-  if (value !== null && typeof value === 'object') {
-    return Object.fromEntries(
-      Object.entries(value)
-        .sort(/** Compares two items for sorting. */ ([left], [right]) => left.localeCompare(right))
-        .map(/** Maps each item to its transformed value. */ ([key, nested]) => [key, stableValue(nested)])
-    );
-  }
-  return value;
-}
-
 /** Owns an MCP registry, SDK server, context, policies, and transport lifecycle. */
 export class McpApplication<TContext> implements McpFeatureRuntime<TContext> {
   private currentState = McpApplicationState.CREATED;
   private readonly registry: McpRegistry<TContext>;
   private readonly logger: Logger;
   private readonly rootController = new AbortController();
-  private cache = new Map<string, CacheEntry>();
-  private rateLimits = new Map<string, RateLimitEntry>();
-  private readonly cacheCapacity: number;
-  private readonly rateLimitCapacity: number;
+  private readonly policyStore: McpPolicyStore;
   private context?: { value: TContext };
   private server?: McpServer;
-  private startPromise?: Promise<void>;
-  private stopPromise?: Promise<void>;
+  private startup?: PendingOperation;
+  private shutdown?: PendingOperation;
   private transportName = UNSTARTED_TRANSPORT_NAME;
   private initializedPlugins: PluginDefinition<TContext>[] = [];
 
   /**
    * Creates an application and validates its identity and policy definitions.
    * @param options - Plugins, context factory, middleware, and runtime services.
-   * @throws {McpConfigurationError} When identity or timeout configuration is invalid.
+   * @throws {McpConfigurationError} When identity, timeout, or policy configuration is invalid.
    */
   constructor(private readonly options: Readonly<CreateMcpServerOptions<TContext>>) {
     if (!options.identity.name.trim() || !options.identity.version.trim()) {
@@ -181,14 +135,13 @@ export class McpApplication<TContext> implements McpFeatureRuntime<TContext> {
     }
     if (
       options.defaultTimeoutMs !== undefined &&
-      (!Number.isFinite(options.defaultTimeoutMs) || options.defaultTimeoutMs <= 0)
+      !(options.defaultTimeoutMs > 0 && options.defaultTimeoutMs <= MAX_MCP_TIMEOUT_MS)
     ) {
-      throw new McpConfigurationError('defaultTimeoutMs must be greater than zero');
+      throw new McpConfigurationError(
+        `defaultTimeoutMs must be greater than zero and at most ${String(MAX_MCP_TIMEOUT_MS)}`
+      );
     }
-    this.cacheCapacity = options.cacheCapacity ?? DEFAULT_MCP_CACHE_CAPACITY;
-    this.rateLimitCapacity = options.rateLimitCapacity ?? DEFAULT_MCP_RATE_LIMIT_CAPACITY;
-    validateCapacity(this.cacheCapacity, 'cacheCapacity');
-    validateCapacity(this.rateLimitCapacity, 'rateLimitCapacity');
+    this.policyStore = resolvePolicyStore(options);
     this.registry = new McpRegistry(options.plugins);
     this.logger = options.logger ?? noopLogger;
   }
@@ -230,11 +183,11 @@ export class McpApplication<TContext> implements McpFeatureRuntime<TContext> {
     this.currentState = McpApplicationState.STARTING;
     this.transportName = transportFactory.name;
     const startup = this.initialize(transportFactory);
-    this.startPromise = startup;
+    this.startup = { completed: startup };
     try {
       await startup;
     } finally {
-      this.startPromise = undefined;
+      this.startup = undefined;
     }
   }
 
@@ -249,19 +202,20 @@ export class McpApplication<TContext> implements McpFeatureRuntime<TContext> {
       return;
     }
     if (this.currentState === McpApplicationState.STOPPING) {
-      await this.stopPromise;
+      await this.shutdown?.completed;
       return;
     }
 
-    const startup = this.currentState === McpApplicationState.STARTING ? this.startPromise : undefined;
+    const startup = this.currentState === McpApplicationState.STARTING ? this.startup : undefined;
     this.currentState = McpApplicationState.STOPPING;
     this.rootController.abort(reason);
-    this.stopPromise = startup ? this.cleanupAfterStartup(startup, reason) : this.cleanup(reason);
+    const shutdown = startup ? this.cleanupAfterStartup(startup.completed, reason) : this.cleanup(reason);
+    this.shutdown = { completed: shutdown };
     try {
-      await this.stopPromise;
+      await shutdown;
     } finally {
       this.currentState = McpApplicationState.STOPPED;
-      this.stopPromise = undefined;
+      this.shutdown = undefined;
       this.logger.info('MCP application stopped', { reason });
     }
   }
@@ -282,7 +236,7 @@ export class McpApplication<TContext> implements McpFeatureRuntime<TContext> {
   ): Promise<CallToolResult> {
     const requestId = String(extra.mcpReq.id);
     try {
-      const parsed = inputValidated ? input : this.parseToolInput(compiled.feature, input);
+      const parsed = inputValidated ? input : this.parseInput(compiled.feature.inputSchema, input);
       return await this.executeFeature(
         compiled,
         parsed,
@@ -291,12 +245,7 @@ export class McpApplication<TContext> implements McpFeatureRuntime<TContext> {
           this.executeToolHandler(compiled, parsed, invocation)
       );
     } catch (error) {
-      this.logger.error('MCP tool failed', {
-        requestId,
-        plugin: compiled.plugin.name,
-        feature: compiled.feature.name,
-        error: error instanceof Error ? error.message : String(error),
-      });
+      this.logFailure('MCP tool failed', compiled, requestId, error);
       return mapToolError(error, requestId);
     }
   }
@@ -346,18 +295,18 @@ export class McpApplication<TContext> implements McpFeatureRuntime<TContext> {
   }
 
   /**
-   * Parses untrusted tool input while keeping handler validation failures outside the input boundary.
-   * @param feature - Tool whose input schema validates the request.
-   * @param input - Untrusted tool arguments supplied by the protocol client.
-   * @returns Parsed tool arguments.
-   * @throws {McpInputError} When the request does not satisfy the tool input schema.
+   * Parses untrusted input while keeping handler validation failures outside the input boundary.
+   * @param schema - Tool input or prompt argument schema.
+   * @param input - Untrusted arguments supplied by the caller.
+   * @returns Parsed arguments.
+   * @throws {McpInputError} When the arguments do not satisfy the schema.
    */
-  private parseToolInput(
-    feature: Readonly<ToolDefinition<TContext>>,
+  private parseInput(
+    schema: Readonly<z.ZodObject<z.ZodRawShape>>,
     input: Readonly<Record<string, unknown>>
   ): Record<string, unknown> {
     try {
-      return feature.inputSchema.parse(input);
+      return schema.parse(input);
     } catch (error) {
       if (error instanceof ZodError) {
         throw new McpInputError('Input validation failed', { issues: error.issues });
@@ -378,7 +327,7 @@ export class McpApplication<TContext> implements McpFeatureRuntime<TContext> {
     uri: Readonly<URL>,
     extra: Readonly<SdkRequestExtra>
   ): Promise<ReadResourceResult> {
-    return this.executeFeature(
+    return this.executeProtocolFeature(
       compiled,
       { uri },
       extra,
@@ -401,7 +350,7 @@ export class McpApplication<TContext> implements McpFeatureRuntime<TContext> {
     variables: Readonly<Record<string, string | string[]>>,
     extra: Readonly<SdkRequestExtra>
   ): Promise<ReadResourceResult> {
-    return this.executeFeature(
+    return this.executeProtocolFeature(
       compiled,
       { uri, variables },
       extra,
@@ -426,7 +375,7 @@ export class McpApplication<TContext> implements McpFeatureRuntime<TContext> {
   ): Promise<ListResourcesResult> {
     const list = compiled.feature.list;
     if (!list) return { resources: [] };
-    return this.executeFeature(
+    return this.executeProtocolFeature(
       compiled,
       {},
       extra,
@@ -440,15 +389,18 @@ export class McpApplication<TContext> implements McpFeatureRuntime<TContext> {
    * @param compiled - The prompt and its owning plugin.
    * @param input - Untrusted prompt arguments supplied by the protocol client.
    * @param extra - SDK request metadata and cancellation signal.
+   * @param inputValidated - Whether the SDK has already parsed the arguments.
    * @returns The generated MCP prompt messages.
+   * @throws {McpInputError} When unvalidated arguments do not satisfy the schema.
    */
   async invokePrompt(
     compiled: CompiledPromptFeature<TContext>,
     input: Readonly<Record<string, unknown>>,
-    extra: Readonly<SdkRequestExtra>
+    extra: Readonly<SdkRequestExtra>,
+    inputValidated = false
   ): Promise<GetPromptResult> {
-    const parsed = compiled.feature.argsSchema.parse(input);
-    return this.executeFeature(
+    const parsed = inputValidated ? input : this.parseInput(compiled.feature.argsSchema, input);
+    return this.executeProtocolFeature(
       compiled,
       parsed,
       extra,
@@ -458,13 +410,61 @@ export class McpApplication<TContext> implements McpFeatureRuntime<TContext> {
   }
 
   /**
-   * Executes feature.
-   * @param compiled - The compiled.
-   * @param input - The input value.
-   * @param extra - The extra.
-   * @param handler - The handler function.
-   * @returns The operation result.
-   * @throws {Error} When the operation cannot be completed.
+   * Executes a resource or prompt, logging failures that the SDK adapter reports as protocol errors.
+   * @param compiled - Feature and owning plugin metadata.
+   * @param input - Input exposed to middleware.
+   * @param extra - SDK request metadata and cancellation signal.
+   * @param handler - Invokes the feature handler.
+   * @returns The handler or middleware result.
+   * @throws {unknown} The unchanged middleware, handler, timeout, or lifecycle failure.
+   */
+  private async executeProtocolFeature<TResult>(
+    compiled: Readonly<CompiledFeature<TContext>>,
+    input: unknown,
+    extra: Readonly<SdkRequestExtra>,
+    handler: (invocation: McpMiddlewareInvocation<TContext>) => MaybePromise<TResult>
+  ): Promise<TResult> {
+    try {
+      return await this.executeFeature(compiled, input, extra, handler);
+    } catch (error) {
+      this.logFailure('MCP feature failed', compiled, String(extra.mcpReq.id), error);
+      throw error;
+    }
+  }
+
+  /**
+   * Records a failed invocation with the original message and causes, which clients may not see.
+   * @param message - Event description.
+   * @param compiled - Feature and owning plugin metadata.
+   * @param requestId - Request identifier returned to the client for correlation.
+   * @param error - Original failure.
+   */
+  private logFailure(
+    message: string,
+    compiled: Readonly<CompiledFeature<TContext>>,
+    requestId: string,
+    error: unknown
+  ): void {
+    const causes = describeCauses(error);
+    this.logger.error(message, {
+      requestId,
+      plugin: compiled.plugin.name,
+      feature: compiled.feature.name,
+      error: error instanceof Error ? error.message : String(error),
+      ...(causes.length > 0 ? { causes } : {}),
+    });
+  }
+
+  /**
+   * Runs one invocation through middleware with linked cancellation and the effective timeout.
+   * @param compiled - Feature and owning plugin metadata.
+   * @param input - Input exposed to middleware.
+   * @param extra - SDK request metadata and cancellation signal.
+   * @param handler - Terminal step invoked after middleware.
+   * @returns The handler or middleware result.
+   * @throws {McpLifecycleError} When the application is not accepting requests.
+   * @throws {McpCancellationError} When the request was cancelled before it started.
+   * @throws {McpTimeoutError} When the invocation exceeds its timeout.
    */
   private async executeFeature<TResult>(
     compiled: Readonly<CompiledFeature<TContext>>,
@@ -540,7 +540,7 @@ export class McpApplication<TContext> implements McpFeatureRuntime<TContext> {
    * @param compiled - Feature and owning plugin metadata.
    * @param extra - SDK request metadata.
    * @param controller - Invocation cancellation controller.
-   * @returns Harness request context.
+   * @returns Kernel request context.
    */
   private createRequestContext(
     compiled: Readonly<CompiledFeature<TContext>>,
@@ -591,10 +591,11 @@ export class McpApplication<TContext> implements McpFeatureRuntime<TContext> {
   }
 
   /**
-   * Enforces authorization.
-   * @param tool - The tool.
-   * @param principal - The principal.
-   * @throws {Error} When the operation cannot be completed.
+   * Requires the caller to hold every scope declared by the tool.
+   * @param tool - Tool whose policy is enforced.
+   * @param principal - Caller identity, or undefined for an unauthenticated request.
+   * @throws {McpAuthenticationError} When scopes are required and the caller is unauthenticated.
+   * @throws {McpAuthorizationError} When the caller lacks a required scope.
    */
   private enforceAuthorization(tool: Readonly<ToolDefinition<TContext>>, principal: McpPrincipal | undefined): void {
     const required = tool.policy?.requiredScopes;
@@ -610,11 +611,12 @@ export class McpApplication<TContext> implements McpFeatureRuntime<TContext> {
   }
 
   /**
-   * Executes tool handler.
-   * @param compiled - The compiled.
-   * @param input - The input value.
-   * @param invocation - The invocation.
-   * @returns The operation result.
+   * Applies tool policies around the handler: scopes, rate limit, cache, output validation, then storage.
+   * @param compiled - Tool and owning plugin metadata.
+   * @param input - Parsed tool input.
+   * @param invocation - Middleware invocation carrying the context and request metadata.
+   * @returns A cached or newly produced tool result.
+   * @throws {McpCancellationError} When the invocation was cancelled while the handler ran.
    */
   private async executeToolHandler(
     compiled: CompiledToolFeature<TContext>,
@@ -626,98 +628,78 @@ export class McpApplication<TContext> implements McpFeatureRuntime<TContext> {
     this.enforceRateLimit(feature, invocation.request.principal);
 
     const cacheKey = this.cacheKey(feature, input, invocation.request.principal);
-    const cached = this.readCache(cacheKey);
+    const cached = cacheKey && this.policyStore.readResult(cacheKey);
     if (cached) return cached;
 
-    const result = await feature.handler({ input, context: invocation.context, request: invocation.request });
-    invocation.request.signal.throwIfAborted();
-    this.validateToolOutput(feature, result);
-    this.commitToolResult(feature, cacheKey, result);
-    return result;
+    const revision = this.policyStore.revision;
+    const result = await this.runToolHandler(feature, input, invocation);
+    if (invocation.request.signal.aborted) throw new McpCancellationError();
+    const output = this.validateToolOutput(feature, result);
+    const cachePolicy = feature.policy?.cache;
+    if (cacheKey && cachePolicy && !output.isError) {
+      this.policyStore.storeResult(cacheKey, cachePolicy, output, revision);
+    }
+    return output;
   }
 
   /**
-   * Reads cache.
-   * @param key - The key.
-   * @returns The operation result.
+   * Runs the handler and invalidates its declared tags once it settles.
+   *
+   * Invalidation also follows failures, cancellation, and timeouts, because the handler may already have changed data.
+   * @param feature - Tool to run.
+   * @param input - Parsed tool input.
+   * @param invocation - Middleware invocation carrying the context and request metadata.
+   * @returns The unmodified handler result.
    */
-  private readCache(key: string | undefined): CallToolResult | undefined {
-    if (!key) return undefined;
-    const cached = this.cache.get(key);
-    if (!cached) return undefined;
-    if (cached.expiresAt > Date.now()) return cached.result;
-    this.cache.delete(key);
-    return undefined;
+  private async runToolHandler(
+    feature: Readonly<ToolDefinition<TContext>>,
+    input: Readonly<Record<string, unknown>>,
+    invocation: Readonly<McpMiddlewareInvocation<TContext>>
+  ): Promise<CallToolResult> {
+    try {
+      return await feature.handler({ input, context: invocation.context, request: invocation.request });
+    } finally {
+      if (feature.policy?.invalidates?.length) this.policyStore.invalidate(feature.policy.invalidates);
+    }
   }
 
   /**
-   * Validates tool output.
-   * @param feature - The feature definition.
-   * @param result - The result.
-   * @throws {Error} When the operation cannot be completed.
+   * Checks successful structured output and reduces it to the declared schema. Error results are exempt.
+   *
+   * Clients reject undeclared properties and missing defaults, so the parsed value replaces the handler's.
+   * @param feature - Tool whose output schema applies.
+   * @param result - Handler result to check.
+   * @returns The result with schema-conforming structured content.
+   * @throws {McpOutputError} When structured content is missing or does not match the schema.
    */
-  private validateToolOutput(feature: Readonly<ToolDefinition<TContext>>, result: Readonly<CallToolResult>): void {
-    if (result.isError || !feature.outputSchema) return;
+  private validateToolOutput(
+    feature: Readonly<ToolDefinition<TContext>>,
+    result: Readonly<CallToolResult>
+  ): CallToolResult {
+    if (result.isError || !feature.outputSchema) return result;
     if (!result.structuredContent) throw new McpOutputError();
     const parsed = feature.outputSchema.safeParse(result.structuredContent);
     if (!parsed.success) throw new McpOutputError({ cause: parsed.error });
+    return { ...result, structuredContent: parsed.data };
   }
 
   /**
-   * Commits tool result.
-   * @param feature - The feature definition.
-   * @param cacheKey - The cache key.
-   * @param result - The result.
-   */
-  private commitToolResult(
-    feature: Readonly<ToolDefinition<TContext>>,
-    cacheKey: string | undefined,
-    result: Readonly<CallToolResult>
-  ): void {
-    if (result.isError) return;
-    this.invalidateCache(feature.policy?.invalidates);
-    const cachePolicy = feature.policy?.cache;
-    if (!cacheKey || !cachePolicy) return;
-    const now = Date.now();
-    this.cache = insertBoundedMapEntry(
-      this.cache,
-      [cacheKey, { expiresAt: now + cachePolicy.ttlMs, result, tags: cachePolicy.tags ?? [] }],
-      this.cacheCapacity,
-      /** Reports whether a cache entry has expired. */ (entry) => entry.expiresAt <= now
-    );
-  }
-
-  /**
-   * Enforces rate limit.
-   * @param tool - The tool.
-   * @param principal - The principal.
-   * @throws {Error} When the operation cannot be completed.
+   * Counts the call against the caller's fixed window for this tool.
+   * @param tool - Tool whose rate-limit policy applies.
+   * @param principal - Caller identity; unauthenticated callers share one window.
    */
   private enforceRateLimit(tool: Readonly<ToolDefinition<TContext>>, principal: McpPrincipal | undefined): void {
     const policy = tool.policy?.rateLimit;
     if (!policy) return;
-    const now = Date.now();
-    const key = JSON.stringify([tool.name, principal?.id ?? null]);
-    const existing = this.rateLimits.get(key);
-    if (!existing || existing.resetsAt <= now) {
-      this.rateLimits = insertBoundedMapEntry(
-        this.rateLimits,
-        [key, { count: 1, resetsAt: now + policy.windowMs }],
-        this.rateLimitCapacity,
-        /** Reports whether a rate-limit entry has expired. */ (entry) => entry.resetsAt <= now
-      );
-      return;
-    }
-    if (existing.count >= policy.maxRequests) throw new McpRateLimitError(existing.resetsAt - now);
-    this.rateLimits.set(key, { ...existing, count: existing.count + 1 });
+    this.policyStore.countCall(JSON.stringify([this.options.identity.name, tool.name, principal?.id ?? null]), policy);
   }
 
   /**
-   * Performs the cache key operation.
-   * @param tool - The tool.
-   * @param input - The input value.
-   * @param principal - The principal.
-   * @returns The operation result.
+   * Builds the cache key for one tool call.
+   * @param tool - Tool whose cache policy applies.
+   * @param input - Parsed tool input.
+   * @param principal - Caller identity used to isolate entries unless the policy shares them.
+   * @returns The key, or undefined when the tool is not cached or the input has no canonical form.
    */
   private cacheKey(
     tool: Readonly<ToolDefinition<TContext>>,
@@ -728,7 +710,7 @@ export class McpApplication<TContext> implements McpFeatureRuntime<TContext> {
     if (!policy) return undefined;
     const isolateByPrincipal = policy.varyByPrincipal ?? true;
     const principalKey = isolateByPrincipal ? (principal?.id ?? null) : SHARED_CACHE_PRINCIPAL_ID;
-    return JSON.stringify([tool.name, principalKey, stableValue(input)]);
+    return createCacheKey([this.options.identity.name, tool.name, principalKey, input]);
   }
 
   /**
@@ -748,30 +730,17 @@ export class McpApplication<TContext> implements McpFeatureRuntime<TContext> {
   }
 
   /**
-   * Invalidates cache.
-   * @param tags - The tags.
-   */
-  private invalidateCache(tags: readonly string[] | undefined): void {
-    if (!tags?.length) return;
-    for (const [key, entry] of this.cache) {
-      if (entry.tags.some(/** Matches a tag selected for invalidation. */ (tag) => tags.includes(tag))) {
-        this.cache.delete(key);
-      }
-    }
-  }
-
-  /**
-   * Performs the lifecycle operation.
+   * Builds the dependencies passed to plugin setup and disposal hooks.
    * @param context - The application context.
-   * @returns The operation result.
+   * @returns Context, application-wide abort signal, and logger.
    */
   private lifecycle(context: Readonly<TContext>): McpPluginLifecycle<TContext> {
     return { context, signal: this.rootController.signal, logger: this.logger };
   }
 
   /**
-   * Cleans up the value.
-   * @param reason - The shutdown reason.
+   * Aborts active work, closes the SDK server, then disposes plugins and context without waiting for handlers.
+   * @param reason - Abort reason observed through the application signal.
    */
   private async cleanup(reason: string): Promise<void> {
     this.rootController.abort(reason);
@@ -782,14 +751,13 @@ export class McpApplication<TContext> implements McpFeatureRuntime<TContext> {
       await this.disposeApplicationContext(context.value);
     }
     this.initializedPlugins = [];
-    this.cache.clear();
-    this.rateLimits.clear();
+    if (!this.options.policyStore) this.policyStore.clear();
     this.server = undefined;
     this.context = undefined;
   }
 
   /**
-   * Closes sdk server.
+   * Closes the SDK server and its transport, logging rather than propagating failures.
    */
   private async closeSdkServer(): Promise<void> {
     try {
@@ -802,7 +770,7 @@ export class McpApplication<TContext> implements McpFeatureRuntime<TContext> {
   }
 
   /**
-   * Disposes plugins.
+   * Disposes initialized plugins in reverse order, logging individual failures.
    * @param context - The application context.
    */
   private async disposePlugins(context: Readonly<TContext>): Promise<void> {
@@ -820,7 +788,7 @@ export class McpApplication<TContext> implements McpFeatureRuntime<TContext> {
   }
 
   /**
-   * Disposes application context.
+   * Runs the application's context disposal hook, logging any failure.
    * @param context - The application context.
    */
   private async disposeApplicationContext(context: Readonly<TContext>): Promise<void> {

@@ -10,7 +10,7 @@ The normal application flow is:
 2. Group features with `definePlugin`, optionally providing setup and disposal hooks.
 3. Call `createMcpServer` with an identity, plugins, and a `createContext` dependency factory.
 4. Start with `app.start(stdioTransport())` or a custom SDK transport. Handlers receive `input`, `context`, and `request` metadata, including cancellation and an optional principal.
-5. Stop with `app.stop()` to release application resources. For integration tests, use `connectTestClient` and close the returned test connection.
+5. Stop with `app.stop()` to release application resources; a client disconnect does not do this. One application serves one connection. For integration tests, use `connectTestClient` and close the returned test connection.
 
 Copy a working example from [README.md](README.md) or [getting started](docs/getting-started.md), rather than inventing API signatures. Consumers import only `@coderrob/mcp-kernel`; the package supports ESM, CommonJS, and bundled declarations.
 
@@ -18,15 +18,16 @@ Copy a working example from [README.md](README.md) or [getting started](docs/get
 
 Read the relevant guide before changing its behavior, then verify details in the implementation and colocated tests:
 
-| Question                                                      | Reference                                                                         |
-| ------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| What does the library provide?                                | [README.md](README.md), [overview](docs/index.md), [public exports](src/index.ts) |
-| How do I define features, start a server, and call it?        | [Getting started](docs/getting-started.md)                                        |
-| How are definitions, lifecycle, and SDK boundaries organized? | [Architecture](docs/architecture.md)                                              |
-| How do lifecycle, scopes, caching, timeouts, and errors work? | [Runtime and policies](docs/runtime.md)                                           |
-| How do I install, validate, build docs, or release?           | [Development](docs/development.md), [package scripts](package.json)               |
-| What did the initial review cover?                            | [Audit](docs/audit.md); historical evidence, not proof of current checks          |
-| Where is documentation navigation configured?                 | [mkdocs.yml](mkdocs.yml)                                                          |
+| Question                                                         | Reference                                                                         |
+| ---------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| What does the library provide?                                   | [README.md](README.md), [overview](docs/index.md), [public exports](src/index.ts) |
+| How do I define features, start a server, and call it?           | [Getting started](docs/getting-started.md)                                        |
+| How are definitions, lifecycle, and SDK boundaries organized?    | [Architecture](docs/architecture.md)                                              |
+| How do identity, scopes, caching, timeouts, and errors work?     | [Runtime and policies](docs/runtime.md)                                           |
+| How do I serve stdio or HTTP, and which protocol revisions work? | [Transports](docs/transports.md)                                                  |
+| How do I install, validate, build docs, or release?              | [Development](docs/development.md), [package scripts](package.json)               |
+| What did the initial review cover?                               | [Audit](docs/audit.md); historical evidence, not proof of current checks          |
+| Where is documentation navigation configured?                    | [mkdocs.yml](mkdocs.yml)                                                          |
 
 Keep README examples and the relevant guide consistent with public API changes. Add new guide pages to `mkdocs.yml`. Link directly to the relevant repository document in explanations; do not duplicate entire guides here. For dependency APIs, consult the installed version's types and official documentation, and check compatibility against `package.json` and `yarn.lock`.
 
@@ -38,6 +39,8 @@ Keep README examples and the relevant guide consistent with public API changes. 
 | `src/mcp/definitions.ts`, `registry.ts`            | Typed feature/plugin builders, validation, deterministic manifests  |
 | `src/mcp/application.ts`                           | Lifecycle, dispatch, context ownership, and tool execution policies |
 | `src/mcp/sdk-adapter.ts`                           | Register features with the official MCP SDK                         |
+| `src/mcp/policy-store.ts`, `expiring-map.ts`       | Cached results and rate-limit windows, private or shared            |
+| `src/mcp/tool-cache.ts`                            | Cache key derivation and JSON snapshots of cached results           |
 | `src/mcp/middleware.ts`, `results.ts`, `errors.ts` | Middleware composition, protocol results, error handling            |
 | `src/mcp/transports.ts`, `testing.ts`              | Transport factories and linked in-memory SDK test client            |
 | `src/types/`                                       | Shared contracts; `mcp-testing.ts` supports internal tests          |
@@ -50,7 +53,7 @@ Keep README examples and the relevant guide consistent with public API changes. 
 - Use `.js` extensions in relative TypeScript imports to match the NodeNext configuration. Keep features generic and application dependencies in the consuming application's context.
 - Colocate unit tests as `*.test.ts`; follow the layout enforced by `scripts/check-source-layout.mjs`. Release helper tests live beside `scripts/release.mjs`.
 - Follow the existing ESLint, Prettier, and TypeScript configurations; preserve LF line endings. Do not suppress checks or lower coverage thresholds to make a change pass.
-- Use the pinned Yarn version and preserve its dependency age gate. Check peer compatibility before dependency upgrades, especially MCP SDK, Zod, and TypeScript.
+- Use the pinned Yarn version and preserve its dependency age gate. Check peer compatibility before dependency upgrades, especially MCP SDK, Zod, and TypeScript; [Development](docs/development.md#dependencies) lists packages held below their latest major.
 - Edit source and configuration, not generated `dist/`, `coverage/`, `site/`, dependency caches, or virtual environments.
 
 ## Setup and verification
@@ -82,11 +85,11 @@ On Windows, use `.venv/Scripts/python.exe` instead of `.venv/bin/python`. Previe
 Prioritize behavioral regressions and missing tests; leave formatting enforcement to CI.
 
 - Preserve lifecycle ownership: `undefined` is a valid context, stop is terminal and idempotent, and successfully initialized plugins dispose in reverse order. A plugin that throws during setup owns cleanup of its partially acquired resources.
-- Preserve single tool-input validation across the SDK boundary. SDK-validated inputs must not run Zod transforms twice; direct application invocations must still validate input. Successful structured outputs must satisfy the declared output schema.
-- Keep authorization before cached results and preserve principal isolation, including anonymous versus an authenticated ID literally named `anonymous`. Transport `authInfo.clientId` supplies identity; scope checks do not authenticate tokens. Resources and prompts need authorization in middleware or handlers.
-- Cache only eligible read-only tools, respect invalidation and capacity limits, and count cache hits toward rate limits. These stores are local to the application, not distributed guarantees.
+- Preserve single tool-input validation across the SDK boundary. SDK-validated tool inputs and prompt arguments must not run Zod transforms twice; direct application invocations must still validate input. Successful structured outputs must be sent as parsed by the declared output schema.
+- Keep authorization before cached results and preserve principal isolation, including anonymous versus an authenticated ID literally named `anonymous`. Transport `authInfo.clientId` supplies identity and names an OAuth client application, not a user; scope checks do not authenticate tokens. Resources and prompts need authorization in middleware or handlers.
+- Cache only eligible read-only tools, invalidate tags whenever a writing handler settles (including failures and timeouts), never store a read that overlapped an invalidation, respect capacity limits, and count cache hits toward rate limits. These stores live in one process, private to an application or shared through `createPolicyStore`; they are not distributed guarantees, and `stop` must not clear a shared one.
 - Treat cancellation as cooperative: timeouts signal handlers but cannot forcibly stop JavaScript side effects. Preserve signal propagation and resource cleanup on startup, connection, and shutdown failures.
-- Keep unexpected errors sanitized and typed error details caller-safe. Stdio stdout is reserved for protocol traffic; use stderr logging and keep secrets out of free-form messages.
+- Keep unexpected errors from tools, resources, and prompts sanitized and typed error details caller-safe. Stdio stdout is reserved for protocol traffic; use stderr logging and keep secrets out of free-form messages.
 - Check public export/type compatibility and both built module formats when changing the package API.
 
 ## Releases and completion

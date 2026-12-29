@@ -12,6 +12,9 @@ for (const kernel of [esmKernel, commonJsKernel]) {
   assert.equal(typeof kernel.defineTool, 'function');
   assert.equal(typeof kernel.jsonResult, 'function');
   assert.equal(typeof kernel.stdioTransport, 'function');
+  assert.equal(typeof kernel.createPolicyStore, 'function');
+  assert.equal(new kernel.McpTimeoutError(1).name, 'McpTimeoutError');
+  assert.equal(new kernel.McpNotFoundError('record').name, 'McpNotFoundError');
 }
 
 process.stdout.write('ESM and CommonJS package entry points are loadable\n');

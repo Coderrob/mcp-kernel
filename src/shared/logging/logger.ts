@@ -18,7 +18,8 @@ import { destination, type Logger as PinoLoggerInstance, type LoggerOptions, pin
 import type { Logger, LoggerFields } from '../../types/logging.js';
 
 const STDERR_FILE_DESCRIPTOR = 2;
-const SENSITIVE_KEY = /(authorization|cookie|password|secret|token|api[-_]?key)/i;
+const SENSITIVE_KEY =
+  /(authorization|cookie|credential|pass(word|wd|phrase)|secret|token|(access|api|private)[-_]?key)/i;
 const CIRCULAR_VALUE = '[Circular]';
 const REDACTED_VALUE = '[REDACTED]';
 
@@ -128,26 +129,65 @@ export function createStderrLogger(minimumLevel: Readonly<LogLevel> = LogLevel.I
 }
 
 /**
- * Recursively redacts credentials and handles circular structured values.
- * @param value - Value to sanitize before logging.
- * @param seen - Object identities already visited during recursion.
- * @returns A safe copy suitable for structured logging.
+ * Lists the loggable fields of an error, whose name, message, and cause are not enumerable.
+ * @param error - Error to describe.
+ * @returns Field names and values.
  */
-export function redact(value: unknown, seen = new WeakSet<object>()): unknown {
-  if (value === null || typeof value !== 'object') return value;
-  if (seen.has(value)) return CIRCULAR_VALUE;
-  seen.add(value);
-  if (Array.isArray(value)) {
-    return value.map(/** Redacts one array item. */ (item) => redact(item, seen));
+function errorEntries(error: Readonly<Error>): [string, unknown][] {
+  const cause: [string, unknown][] = error.cause === undefined ? [] : [['cause', error.cause]];
+  return [['name', error.name], ['message', error.message], ...cause, ...Object.entries(error)];
+}
+
+/**
+ * Renders built-in values that have no enumerable fields.
+ * @param value - Object to render.
+ * @returns Text for dates and URLs, or undefined for other objects. URL credentials and queries are omitted.
+ */
+function renderScalarObject(value: object): string | undefined {
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? String(value) : value.toISOString();
+  if (value instanceof URL) return `${value.protocol}//${value.host}${value.pathname}`;
+  return undefined;
+}
+
+/**
+ * Redacts the fields of one object.
+ * @param value - Object to copy.
+ * @param ancestors - Objects that contain this one.
+ * @returns A safe copy.
+ */
+function redactFields(value: object, ancestors: WeakSet<object>): unknown {
+  if (Array.isArray(value) || value instanceof Set) {
+    return Array.from(value, /** Redacts one item. */ (item: unknown) => redact(item, ancestors));
   }
+  const entries = value instanceof Error ? errorEntries(value) : Object.entries(value);
+  const fields = value instanceof Map ? Array.from(value.entries()) : entries;
   return Object.fromEntries(
-    Object.entries(value).map(
-      /** Redacts one structured field. */ ([key, nested]) => [
-        key,
-        SENSITIVE_KEY.test(key) ? REDACTED_VALUE : redact(nested, seen),
+    fields.map(
+      /** Redacts one structured field. */ ([key, nested]: [unknown, unknown]) => [
+        String(key),
+        SENSITIVE_KEY.test(String(key)) ? REDACTED_VALUE : redact(nested, ancestors),
       ]
     )
   );
+}
+
+/**
+ * Recursively redacts credentials and handles circular structured values.
+ * @param value - Value to sanitize before logging.
+ * @param ancestors - Objects that contain the value, used to detect cycles.
+ * @returns A safe copy suitable for structured logging.
+ */
+export function redact(value: unknown, ancestors = new WeakSet<object>()): unknown {
+  if (value === null || typeof value !== 'object') return value;
+  if (ancestors.has(value)) return CIRCULAR_VALUE;
+  const text = renderScalarObject(value);
+  if (text !== undefined) return text;
+  ancestors.add(value);
+  try {
+    return redactFields(value, ancestors);
+  } finally {
+    ancestors.delete(value);
+  }
 }
 
 /**

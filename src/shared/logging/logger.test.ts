@@ -35,6 +35,38 @@ describe('shared logger', () => {
     });
   });
 
+  it('should keep errors, dates, collections, and repeated objects readable', () => {
+    const shared = { id: 1 };
+    const url = new URL('https://example.com/path?key=hidden');
+    url.username = 'hidden';
+
+    expect(
+      redact({
+        first: shared,
+        second: shared,
+        at: new Date(0),
+        never: new Date(Number.NaN),
+        url,
+        failure: new Error('failed', { cause: new Error('reason') }),
+        map: new Map([['clientSecret', 'hidden']]),
+        set: new Set([1]),
+      })
+    ).toEqual({
+      first: { id: 1 },
+      second: { id: 1 },
+      at: '1970-01-01T00:00:00.000Z',
+      never: 'Invalid Date',
+      url: 'https://example.com/path',
+      failure: { name: 'Error', message: 'failed', cause: { name: 'Error', message: 'reason' } },
+      map: { clientSecret: '[REDACTED]' },
+      set: [1],
+    });
+  });
+
+  it.each(['credentials', 'passphrase', 'passwd', 'private_key', 'accessKey'])('should redact %s', (name) => {
+    expect(redact({ [name]: 'hidden' })).toEqual({ [name]: '[REDACTED]' });
+  });
+
   it('should expose interchangeable injected and stderr logger contracts', () => {
     const stderrLogger = createStderrLogger(LogLevel.ERROR);
 

@@ -6,8 +6,39 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Added a transports guide covering stdio shutdown, HTTP with and without sessions, and supported protocol revisions.
+- Exported `MAX_MCP_TIMEOUT_MS`, the longest supported timeout, and `UNEXPECTED_ERROR_MESSAGE`, the text returned for sanitized failures.
+- Added a Dependabot configuration that combines all ecosystems in one pull request, with a 12-day cooldown.
+- Added `createPolicyStore` and the `policyStore` option, which keep caching and rate limits working when a server creates one application per HTTP request or session.
+- Added CommonJS type declarations, so TypeScript projects using `Node16` or `Node18` module resolution can import the package from CommonJS.
+- Log the underlying causes of a failure, including the properties that did not match an output schema, in a `causes` field that clients never receive.
+
+### Changed
+
+- Reject malformed, duplicate, or equivalent resource URIs, and tool schemas that JSON Schema cannot represent, when the application is created instead of at startup or during `tools/list`.
+- Send structured output as parsed by `outputSchema`, removing undeclared properties and filling defaults that clients would otherwise reject.
+- `jsonResult` and `errorResult` write compact JSON text.
+- `app.invokePrompt` throws `McpInputError` instead of `ZodError` for invalid arguments, and accepts `inputValidated` as `app.invokeTool` does.
+- Rewrote the runtime guide and expanded the README, getting-started, architecture, and source documentation to cover caller identity, middleware, error responses, disconnects, and testing scoped tools.
+- `invalidates` now clears tagged results whenever the handler settles, including after an error, cancellation, or timeout.
+- Resource and prompt failures reach clients as sanitized JSON-RPC errors and are logged. Typed errors keep their message and details; a not-found resource read uses the protocol's resource-not-found error.
+- Reject `timeoutMs` and `defaultTimeoutMs` values above `MAX_MCP_TIMEOUT_MS`, which previously timed out immediately.
+- `SdkRequestExtra` now lists only the request fields the kernel reads. SDK request contexts still satisfy it.
+- Updated dependencies, GitHub Actions, and Yarn to current compatible releases.
+
 ### Fixed
 
+- Keep distinct dates, URLs, bigints, and non-finite numbers separate in cache keys. Calls with inputs that have no canonical form skip the cache.
+- Keep error class names in the published build; errors previously reported minified names such as `y`.
+- Parse prompt arguments once instead of twice.
+- `redact` keeps errors, dates, URLs, maps, and sets readable, no longer reports repeated objects as circular, and covers credentials, passphrases, and private and access keys.
+- Adding a rate-limit window or cached result no longer copies the whole store, so its average cost stays constant as the store grows.
+- Do not cache a read that overlapped an invalidating write.
+- Store cached results as independent copies so later changes cannot alter them.
+- Generate manifest input schemas from the values clients send, so defaults are optional, `additionalProperties: false` appears only for strict objects, and transforms no longer throw. Regenerate any checked-in manifest.
+- Return `CANCELLED` instead of `INTERNAL_ERROR` when a call is cancelled while its handler runs.
 - Accept SHA-suffixed release tags when verifying the package version and tagged commit before npm publishing, and allow a manual retry of an existing published release after a workflow fix.
 
 ## [0.2.0] - 2026-09-19

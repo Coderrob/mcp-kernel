@@ -40,8 +40,10 @@ Only the package root is a supported consumer boundary. Internal source paths ar
 | [`definitions.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/definitions.ts)                                                                               | Preserve schema inference and create immutable tool, resource, prompt, and plugin definitions.          |
 | [`registry.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/registry.ts)                                                                                     | Validate composition, detect collisions, compile ordered features, and produce deterministic manifests. |
 | [`sdk-adapter.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/sdk-adapter.ts)                                                                               | Translate compiled features into MCP SDK v2 registration calls.                                         |
-| [`application.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/application.ts)                                                                               | Own state, context, startup, shutdown, dispatch, cancellation, and tool policies.                       |
+| [`application.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/application.ts)                                                                               | Own state, context, startup, shutdown, dispatch, and cancellation, and apply tool policies.             |
 | [`middleware.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/middleware.ts)                                                                                 | Compose cross-cutting behavior around feature execution.                                                |
+| [`policy-store.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/policy-store.ts)                                                                             | Hold cached results and rate-limit windows, privately or shared between applications.                   |
+| [`tool-cache.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/tool-cache.ts)                                                                                 | Derive cache keys from parsed input and copy results into their cached JSON form.                       |
 | [`results.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/results.ts) and [`errors.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/errors.ts) | Create protocol results and map safe application failures.                                              |
 | [`transports.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/transports.ts)                                                                                 | Create named transport factories, including stdio.                                                      |
 | [`testing.ts`](https://github.com/Coderrob/mcp-kernel/blob/main/src/mcp/testing.ts)                                                                                       | Connect an official SDK client and server over linked in-memory transports.                             |
@@ -53,17 +55,17 @@ Production modules import internal symbols from the file that defines them. The 
 The lifecycle visual summarizes six distinct stages:
 
 1. **Define.** `defineTool`, `defineResource`, `defineResourceTemplate`, and `definePrompt` retain Zod 4 schema inference. `definePlugin` groups features with optional setup and disposal hooks.
-2. **Validate.** `createMcpServer` checks identity and capacity options. The registry checks plugin and feature names, version presence, namespace collisions, and tool-policy constraints. Invalid composition fails before application dependencies or a transport are created.
+2. **Validate.** `createMcpServer` checks identity and capacity options. The registry checks plugin and feature names, version presence, namespace collisions, resource URIs and templates, tool-policy constraints, and whether tool schemas can be published. These failures occur before application dependencies or a transport are created.
 3. **Compile.** The registry stores features in deterministic plugin declaration order. `app.manifest()` serializes the same definitions and inline JSON Schemas without starting the application.
 4. **Register.** During startup, the SDK adapter registers the compiled tools, resources, resource templates, and prompts with an MCP SDK v2 `McpServer`.
-5. **Invoke.** The SDK parses protocol input and supplies v2 request context. The application adds its context and request metadata, composes middleware, and enters the feature-specific execution path.
-6. **Respond.** Handlers return native MCP results. Successful structured tool output is validated before cache invalidation or insertion. Expected failures preserve caller-safe details; unexpected failures are sanitized.
+5. **Invoke.** The SDK validates protocol input and supplies v2 request context; requests it rejects never reach the kernel, its middleware, or its logger. The application adds its context and request metadata, composes middleware, and enters the feature-specific execution path.
+6. **Respond.** Handlers return native MCP results. Successful structured tool output is validated before it is cached. Typed failures preserve caller-safe details; unexpected failures from every feature kind are sanitized.
 
-Tool schemas are passed to SDK registration as complete Standard Schema objects. SDK-validated tool input is not parsed again, so Zod transforms run once. Direct calls to `app.invokeTool` still validate input because they bypass the SDK boundary.
+Tool schemas are passed to SDK registration as complete Standard Schema objects. SDK-validated tool input and prompt arguments are not parsed again, so Zod transforms run once. Direct calls to `app.invokeTool` and `app.invokePrompt` still validate input because they bypass the SDK boundary.
 
 ## Lifecycle and cleanup
 
-An application moves through these terminal states:
+An application moves through these states. Only `stopped` is terminal:
 
 ```text
 created -> starting -> running -> stopping -> stopped
@@ -78,7 +80,7 @@ created -> starting -> running -> stopping -> stopped
 3. create the SDK server and register compiled features; and
 4. create and connect the selected transport.
 
-`stop` aborts the application signal, closes the SDK server, disposes successfully initialized plugins in reverse order, disposes the application context, and clears local policy state. It is idempotent and terminal; restarting requires a new application instance.
+`stop` aborts the application signal, closes the SDK server, disposes successfully initialized plugins in reverse order, disposes the application context, and clears its private policy state; a shared policy store is left intact. It is idempotent and terminal; restarting requires a new application instance. It does not wait for running handlers, and a client disconnect does not trigger it.
 
 Cleanup follows acquisition ownership:
 
@@ -103,9 +105,10 @@ The terminal path for a tool runs in this order:
 2. count and enforce the per-principal rate limit;
 3. return an eligible cached result;
 4. invoke the handler;
-5. reject work cancelled during the handler;
-6. validate successful structured output; and
-7. invalidate tagged entries and cache the successful result when eligible.
+5. invalidate the tool's declared tags, whatever the outcome;
+6. reject work cancelled during the handler;
+7. validate successful structured output and reduce it to the declared schema; and
+8. cache the successful result, unless one of its tags was invalidated while the handler ran.
 
 Authorization and rate limiting therefore run before cache lookup, and cache hits count toward rate limits. Resources and prompts do not have tool policies; protect them in middleware or their handlers.
 
@@ -113,7 +116,7 @@ The effective timeout wraps middleware and the terminal handler. Timeout, reques
 
 ## Results, errors, and logging
 
-Feature handlers return native MCP results. `jsonResult`, `textResult`, and `errorResult` create common tool-result shapes. Typed `McpHarnessError` failures retain their declared caller-safe message and details. Unknown tool failures become a sanitized internal error containing a request ID for correlation.
+Feature handlers return native MCP results. `jsonResult`, `textResult`, and `errorResult` create common tool-result shapes. Typed `McpHarnessError` failures retain their declared caller-safe message and details. Unknown failures become a sanitized internal error containing a request ID for correlation. The application maps tool failures to error results; the SDK adapter maps resource and prompt failures to JSON-RPC errors. [Runtime and policies](runtime.md#errors) lists what clients receive.
 
 For stdio servers, stdout belongs exclusively to JSON-RPC. `createStderrLogger` keeps operational logs on stderr and redacts sensitive structured field names. Applications must still keep secrets out of free-form log messages.
 
@@ -121,7 +124,9 @@ For stdio servers, stdout belongs exclusively to JSON-RPC. `createStderrLogger` 
 
 `stdioTransport` provides the packaged stdio boundary. `defineTransport` accepts a factory for another official SDK transport and records a stable transport name in request metadata. The application owns each created transport through the SDK server lifecycle.
 
-For HTTP transports, verified authentication metadata populates SDK `ServerContext.http.authInfo`. The kernel trusts that metadata and does not authenticate credentials itself. It copies `clientId`, scopes, and extra attributes into the request principal used by tool policies.
+Each application holds one SDK server and one transport, so it serves one connection. This design keeps lifecycle and policy state simple, but it differs from the factory-based SDK entry points `serveStdio` and `createMcpHandler`, which are required for protocol revision `2026-07-28`. [Transports](transports.md) describes the consequences for HTTP and client compatibility.
+
+For HTTP transports, verified authentication metadata populates SDK `ServerContext.http.authInfo`. The kernel trusts that metadata and does not authenticate credentials itself. It copies `clientId`, scopes, and extra attributes into the request principal used by tool policies. The client ID identifies an application rather than a user; see [Caller identity](runtime.md#caller-identity).
 
 `connectTestClient` starts a fresh application and connects official SDK client and server instances through linked in-memory transports. It exercises discovery, protocol validation, registration, invocation, and cleanup without a child process. Closing the connection closes the client and stops the application even when client cleanup fails.
 
@@ -135,6 +140,8 @@ Use `connectTestClient` for package-level contract tests. Add process-level test
 | Share service clients or configuration      | Return them from `createContext`.                           |
 | Apply behavior across feature kinds         | Add middleware.                                             |
 | Configure caching, rate limiting, or scopes | Declare a tool policy.                                      |
+| Keep policy state across HTTP requests      | Share a store from `createPolicyStore`.                     |
+| Derive identity from verified attributes    | Set `request.principal` in middleware.                      |
 | Support another SDK transport               | Wrap its factory with `defineTransport`.                    |
 | Change protocol registration behavior       | Update the SDK adapter and add an in-memory protocol test.  |
 | Change startup or ownership rules           | Update `McpApplication` and test failure and cleanup paths. |

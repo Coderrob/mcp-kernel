@@ -21,7 +21,7 @@ import type {
   ToolAnnotations,
   Transport,
 } from '@modelcontextprotocol/client';
-import type { ServerContext } from '@modelcontextprotocol/server';
+import type { AuthInfo, RequestId } from '@modelcontextprotocol/server';
 import type { z } from 'zod';
 
 import type { McpFeatureKind } from '../shared/constants/mcp-protocol.js';
@@ -32,8 +32,10 @@ export type MaybePromise<T> = T | Promise<T>;
 
 /** Identity and authorization data resolved by the active transport. */
 export interface McpPrincipal {
+  /** OAuth client ID. It identifies a client application, so users of the same client share it. */
   id: string;
   scopes: readonly string[];
+  /** Verified transport attributes, such as a user subject supplied through `authInfo.extra`. */
   attributes?: Readonly<Record<string, unknown>>;
 }
 
@@ -58,8 +60,9 @@ export interface McpInvocation<TInput, TContext> {
 /** Controls local result caching for a read-only tool. */
 export interface McpToolCachePolicy {
   ttlMs: number;
-  /** Cache entries are isolated by principal unless this is explicitly false. */
+  /** Entries are isolated by principal ID (the OAuth client, not the user) unless this is explicitly false. */
   varyByPrincipal?: boolean;
+  /** Groups that a writing tool can clear through `invalidates`. */
   tags?: readonly string[];
 }
 
@@ -71,10 +74,13 @@ export interface McpToolRateLimitPolicy {
 
 /** Declarative execution policies enforced by the MCP application boundary. */
 export interface McpToolPolicy {
+  /** Milliseconds before the call fails; at most `MAX_MCP_TIMEOUT_MS`. The handler is signalled, not terminated. */
   timeoutMs?: number;
+  /** Scopes the authenticated principal must all hold. Unauthenticated transports always fail this check. */
   requiredScopes?: readonly string[];
   cache?: McpToolCachePolicy;
   rateLimit?: McpToolRateLimitPolicy;
+  /** Cache tags cleared whenever the handler settles, including after an error, cancellation, or timeout. */
   invalidates?: readonly string[];
 }
 
@@ -129,7 +135,7 @@ export interface PromptDefinition<TContext> {
   handler(invocation: McpInvocation<Record<string, unknown>, TContext>): MaybePromise<GetPromptResult>;
 }
 
-/** Union of all feature kinds supported by the generic harness. */
+/** Union of all feature kinds supported by the kernel. */
 export type McpFeature<TContext> =
   | ToolDefinition<TContext>
   | ResourceDefinition<TContext>
@@ -196,7 +202,10 @@ export interface McpMiddlewareInvocation<TContext> {
   kind: McpFeatureKind;
 }
 
-/** Onion-style middleware that may observe, transform, short-circuit, or delegate an invocation. */
+/**
+ * Onion-style middleware that may observe, short-circuit, or delegate an invocation, or replace its result.
+ * Assigning a new `input` does not change what the feature handler receives.
+ */
 export type McpMiddleware<TContext> = <TResult>(
   invocation: McpMiddlewareInvocation<TContext>,
   next: () => Promise<TResult>
@@ -208,6 +217,30 @@ export interface McpRuntimeContext {
   logger: Logger;
 }
 
+/** Capacities of the in-memory state behind tool policies. */
+export interface McpPolicyStoreOptions {
+  /** Maximum number of cached tool results; 1,000 by default. */
+  cacheCapacity?: number;
+  /** Maximum number of rate-limit windows; 10,000 by default. */
+  rateLimitCapacity?: number;
+}
+
+/** In-memory state behind caching and rate limiting. Create one with `createPolicyStore`. */
+export interface McpPolicyStore {
+  /** Marker recorded before a read starts and passed to `storeResult` when it completes. */
+  readonly revision: number;
+  /** Returns an independent copy of an unexpired cached result. */
+  readResult(key: string): CallToolResult | undefined;
+  /** Caches a result unless one of its tags was invalidated after the given revision. */
+  storeResult(key: string, policy: McpToolCachePolicy, result: CallToolResult, revision: number): void;
+  /** Removes results that share a tag and prevents reads already in progress from being cached. */
+  invalidate(tags: readonly string[]): void;
+  /** Counts one call, throwing `McpRateLimitError` when the window's allowance is exhausted. */
+  countCall(key: string, policy: McpToolRateLimitPolicy): void;
+  /** Discards every cached result and rate-limit window. */
+  clear(): void;
+}
+
 /** Configuration used to construct an isolated MCP application. */
 export interface CreateMcpServerOptions<TContext> {
   identity: { name: string; version: string };
@@ -217,7 +250,13 @@ export interface CreateMcpServerOptions<TContext> {
   disposeContext?(context: TContext): MaybePromise<void>;
   middleware?: readonly McpMiddleware<TContext>[];
   logger?: Logger;
+  /** Timeout for every feature kind; a tool's `timeoutMs` takes precedence. At most `MAX_MCP_TIMEOUT_MS`. */
   defaultTimeoutMs?: number;
+  /**
+   * State shared with other applications built from the same definitions, created by `createPolicyStore`.
+   * Stopping an application leaves it intact. Cannot be combined with the capacity options.
+   */
+  policyStore?: McpPolicyStore;
   /** Maximum number of cached tool results retained by the application. */
   cacheCapacity?: number;
   /** Maximum number of principal-specific rate-limit records retained by the application. */
@@ -230,8 +269,11 @@ export interface McpTransportFactory {
   create(): Transport;
 }
 
-/** MCP SDK request metadata supplied to registered feature callbacks. */
-export type SdkRequestExtra = ServerContext;
+/** The parts of the SDK request context used by the kernel. Any SDK `ServerContext` satisfies this contract. */
+export interface SdkRequestExtra {
+  mcpReq: { id: RequestId; signal: AbortSignal };
+  http?: { authInfo?: AuthInfo };
+}
 
 /** Invokes one compiled MCP tool through the application boundary. */
 export type McpToolInvoker<TContext> = (
@@ -266,7 +308,8 @@ export type McpResourceTemplateLister<TContext> = (
 export type McpPromptInvoker<TContext> = (
   compiled: CompiledPromptFeature<TContext>,
   input: Record<string, unknown>,
-  extra: SdkRequestExtra
+  extra: SdkRequestExtra,
+  inputValidated?: boolean
 ) => Promise<GetPromptResult>;
 
 /** Application callbacks consumed by the MCP SDK registration adapter. */
