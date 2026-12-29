@@ -4,10 +4,10 @@ MCP Kernel is a library that a consuming application uses to define and run an M
 
 ## Install
 
-Use Node.js 24.15 or newer and TypeScript with NodeNext module resolution for an ESM application. Install MCP Kernel with the v2 SDK peers and Zod 4.2 or newer:
+Use Node.js 24.15 or newer and TypeScript with NodeNext module resolution for an ESM application. Install MCP Kernel with the MCP SDK server and client packages, version 2.1 or newer, and Zod 4.2 or newer:
 
 ```bash
-npm install @coderrob/mcp-kernel@^0.2.0 @modelcontextprotocol/server@^2.1.0 @modelcontextprotocol/client@^2.1.0 zod@^4.2.0
+npm install @coderrob/mcp-kernel @modelcontextprotocol/server@^2.1.0 @modelcontextprotocol/client@^2.1.0 zod@^4.2.0
 ```
 
 The test example below uses Vitest; install it as a development dependency in the consuming project if you use that runner.
@@ -68,7 +68,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
 }
 ```
 
-`stop` lets running handlers finish, closes the SDK server, and disposes initialized plugins and the application context. The kernel calls it when the client disconnects; the entry point adds termination signals. Stopping is final: create another application instance to restart.
+`stop` signals running handlers and waits up to 5 seconds for them, then closes the SDK server and disposes initialized plugins and the application context. The kernel calls it when the client disconnects; the entry point adds termination signals. Stopping is final: create another application instance to restart.
 
 This server supports protocol revision `2025-11-25` and earlier. [Transports](transports.md#serve-stdio) shows how to support `2026-07-28` too.
 
@@ -170,6 +170,6 @@ Add them to a plugin's `features` next to its tools. An optional `list` function
 ## Next steps
 
 - `app.manifest()` describes the server, plugins, features, and schemas without starting a transport. `app.listFeatures()` returns the compiled definitions.
-- [Runtime and policies](runtime.md) covers identity, middleware, authorization, caching, timeouts, and errors.
+- [Runtime and policies](runtime.md) covers progress, user input, identity, middleware, authorization, caching, timeouts, and errors.
 - [Transports](transports.md) covers HTTP, sessions, and supported protocol revisions.
 - [Architecture](architecture.md) explains what the kernel owns and where to extend it.

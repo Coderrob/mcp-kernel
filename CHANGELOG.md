@@ -11,7 +11,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Added `createServerFactory`, which serves protocol revision `2026-07-28` through the SDK's `createMcpHandler` and `serveStdio`, and `app.startServer`, on which it is built.
 - Added `request.reportProgress`, which sends progress updates when the client asks for them.
 - Handlers can return the SDK's `inputRequired` result to ask the user for input, and read the answers from `request.inputResponses` and `request.requestState`.
-- Added `shutdownTimeoutMs`, the time shutdown waits for running handlers.
+- Added `shutdownTimeoutMs`, the time shutdown waits for running handlers, and exported its default as `DEFAULT_MCP_SHUTDOWN_TIMEOUT_MS`.
+- Added the `McpTransportName.HTTP` transport name, reported for HTTP requests served through `createServerFactory`.
 - Added a transports guide covering stdio shutdown, HTTP with and without sessions, and supported protocol revisions.
 - Exported `MAX_MCP_TIMEOUT_MS`, the longest supported timeout, and `UNEXPECTED_ERROR_MESSAGE`, the text returned for sanitized failures.
 - Added a Dependabot configuration that combines all ecosystems in one pull request, with a 12-day cooldown.
@@ -31,7 +32,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Send structured output as parsed by `outputSchema`, removing undeclared properties and filling defaults that clients would otherwise reject.
 - `jsonResult` and `errorResult` write compact JSON text.
 - `app.invokePrompt` throws `McpInputError` instead of `ZodError` for invalid arguments, and accepts `inputValidated` as `app.invokeTool` does.
-- Rewrote the runtime guide and expanded the README, getting-started, architecture, and source documentation to cover caller identity, middleware, error responses, disconnects, and testing scoped tools.
+- Rewrote the README as a short guide with a quick start, common tasks, and diagrams.
+- Rewrote the runtime guide and expanded the getting-started, architecture, and source documentation to cover caller identity, middleware, error responses, disconnects, and testing scoped tools.
 - `invalidates` now clears tagged results whenever the handler settles, including after an error, cancellation, or timeout.
 - Resource and prompt failures reach clients as sanitized JSON-RPC errors and are logged. Typed errors keep their message and details; a not-found resource read uses the protocol's resource-not-found error.
 - Reject `timeoutMs` and `defaultTimeoutMs` values above `MAX_MCP_TIMEOUT_MS`, which previously timed out immediately.

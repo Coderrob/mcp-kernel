@@ -47,8 +47,7 @@
   },
   "scripts": {
     "architecture:check": "node scripts/check-source-layout.mjs && madge --circular --extensions ts src",
-    "build": "yarn clean && rollup -c",
-    "clean": "rimraf dist coverage",
+    "build": "rimraf dist coverage && rollup -c",
     "consumer:check": "tsc -p tsconfig.consumer.json --noEmit && node test/runtime-consumer.test.mjs",
     "format": "prettier . --write",
     "format:check": "prettier . --check",
@@ -56,7 +55,6 @@
     "lint": "eslint . --max-warnings 0",
     "package:check": "node scripts/verify-package.mjs",
     "prepublishOnly": "yarn verify",
-    "publish:check": "yarn verify && npm publish --dry-run --ignore-scripts",
     "release:prepare": "node scripts/prepare-release.mjs",
     "release:publish": "yarn verify && npm publish --access public --provenance --ignore-scripts",
     "test": "vitest run --coverage",

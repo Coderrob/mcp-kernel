@@ -56,11 +56,11 @@ Production modules import internal symbols from the file that defines them. The 
 The lifecycle visual summarizes six distinct stages:
 
 1. **Define.** `defineTool`, `defineResource`, `defineResourceTemplate`, and `definePrompt` retain Zod 4 schema inference. `definePlugin` groups features with optional setup and disposal hooks.
-2. **Validate.** `createMcpServer` checks identity and capacity options. The registry checks plugin and feature names, version presence, namespace collisions, resource URIs and templates, tool-policy constraints, and whether tool schemas can be published. These failures occur before application dependencies or a transport are created.
+2. **Validate.** `createMcpServer` checks the identity, capacities, and timeouts. The registry checks plugin and feature names, version presence, namespace collisions, resource URIs and templates, tool-policy constraints, and whether tool schemas can be published. These failures occur before application dependencies or a transport are created.
 3. **Compile.** The registry stores features in deterministic plugin declaration order. `app.manifest()` serializes the same definitions and inline JSON Schemas without starting the application.
 4. **Register.** During startup, the SDK adapter registers the compiled tools, resources, resource templates, and prompts with an MCP SDK v2 `McpServer`.
 5. **Invoke.** The SDK validates protocol input and supplies v2 request context; requests it rejects never reach the kernel, its middleware, or its logger. The application adds its context and request metadata, composes middleware, and enters the feature-specific execution path.
-6. **Respond.** Handlers return native MCP results. Successful structured tool output is validated before it is cached. Typed failures preserve caller-safe details; unexpected failures from every feature kind are sanitized.
+6. **Respond.** Handlers return native MCP results, or ask the user for input and run again with the answers. Successful structured tool output is validated before it is cached. Typed failures preserve caller-safe details; unexpected failures from every feature kind are sanitized.
 
 Tool schemas are passed to SDK registration as complete Standard Schema objects. SDK-validated tool input and prompt arguments are not parsed again, so Zod transforms run once. Direct calls to `app.invokeTool` and `app.invokePrompt` still validate input because they bypass the SDK boundary.
 
@@ -81,6 +81,8 @@ created -> starting -> running -> stopping -> stopped
 3. create the SDK server and register compiled features; and
 4. create and connect the selected transport.
 
+With `createServerFactory`, the SDK entry point performs the last step: the kernel returns the prepared server, and the SDK connects it.
+
 `stop` aborts the application signal, waits up to `shutdownTimeoutMs` for running handlers, closes the SDK server, disposes successfully initialized plugins in reverse order, disposes the application context, and clears its private policy state; a shared policy store is left intact. It is idempotent and terminal; restarting requires a new application instance. The application calls it when the SDK server closes, for example after a client disconnects.
 
 Cleanup follows acquisition ownership:
@@ -100,7 +102,9 @@ For every feature, the application combines the root application signal with the
 
 Middleware wraps the terminal feature path in declaration order: the first declared middleware is outermost. Middleware may observe, delegate, replace the input or result, or short-circuit. A short-circuit does not enter tool policies or the feature handler, so authorization that must cover every feature belongs in middleware or the handler.
 
-The terminal path for a tool runs in this order:
+![A tool call passes through seven steps: input check, middleware, scopes, rate limit, cache, handler, and output check. Each step can end the call early.](assets/tool-call.svg)
+
+The terminal path for a tool, which starts at the scope check, runs in this order:
 
 1. require every configured scope;
 2. count and enforce the per-principal rate limit;
@@ -108,7 +112,7 @@ The terminal path for a tool runs in this order:
 4. invoke the handler;
 5. invalidate the tool's declared tags, whatever the outcome;
 6. reject work cancelled during the handler;
-7. validate successful structured output and reduce it to the declared schema; and
+7. return a request for user input unchanged, or validate successful structured output and reduce it to the declared schema; and
 8. cache the successful result, unless one of its tags was invalidated while the handler ran.
 
 Authorization and rate limiting therefore run before cache lookup, and cache hits count toward rate limits. Resources and prompts do not have tool policies; protect them in middleware or their handlers.
@@ -144,6 +148,7 @@ Use `connectTestClient` for package-level contract tests. Add process-level test
 | Keep policy state across HTTP requests      | Share a store from `createPolicyStore`.                     |
 | Derive identity from verified attributes    | Set `request.principal` in middleware.                      |
 | Support another SDK transport               | Wrap its factory with `defineTransport`.                    |
+| Serve every protocol revision               | Pass `createServerFactory` to an SDK entry point.           |
 | Change protocol registration behavior       | Update the SDK adapter and add an in-memory protocol test.  |
 | Change startup or ownership rules           | Update `McpApplication` and test failure and cleanup paths. |
 
