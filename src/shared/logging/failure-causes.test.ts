@@ -38,6 +38,19 @@ describe('describeCauses', () => {
     expect(describeCauses(new Error('invalid', { cause: z.string().safeParse(1).error }))[0]).toMatch(/^\(root\): /);
   });
 
+  it('should shorten long messages and long issue lists', () => {
+    const body = 'x'.repeat(5000);
+    const values = Array.from({ length: 25 }, () => 'text');
+    const { error } = z.array(z.number()).safeParse(values);
+    const issues = describeCauses(new Error('invalid', { cause: error }));
+
+    expect(describeCauses(new Error('safe', { cause: new Error(body) }))).toEqual([`Error: ${'x'.repeat(993)}…`]);
+    expect(describeCauses(new Error('safe', { cause: body }))).toEqual([`${'x'.repeat(1000)}…`]);
+    expect(describeCauses(new Error('safe', { cause: 'x'.repeat(1000) }))).toEqual(['x'.repeat(1000)]);
+    expect(issues).toHaveLength(21);
+    expect(issues.at(-1)).toBe('5 more issues');
+  });
+
   it('should tolerate missing, non-error, and circular causes', () => {
     const circular = new Error('loop');
     circular.cause = circular;

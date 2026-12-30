@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- Limited each entry in the logged `causes` field to 1,000 characters, and schema problems to the first 20, so that an error that holds a whole response body cannot flood the log.
+
 ## [0.3.0] - 2026-12-29
 
 ### Added
