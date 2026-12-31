@@ -15,7 +15,18 @@
 import { ZodError } from 'zod';
 
 const MAX_CAUSE_DEPTH = 5;
+const MAX_DESCRIPTION_LENGTH = 1000;
+const MAX_ISSUES = 20;
 const ERROR_CODE_PROPERTY = 'code';
+
+/**
+ * Shortens text that can hold a whole response body, so that one failure cannot flood the log.
+ * @param text - Description to shorten.
+ * @returns The text, cut with an ellipsis when it is too long.
+ */
+function shorten(text: string): string {
+  return text.length > MAX_DESCRIPTION_LENGTH ? `${text.slice(0, MAX_DESCRIPTION_LENGTH)}…` : text;
+}
 
 /**
  * Describes one error, using its system code when it has no message.
@@ -30,21 +41,34 @@ function describeError(error: Readonly<Error>): string {
 /**
  * Describes each schema violation by property path without including the rejected value.
  * @param error - Schema validation failure.
- * @returns One description per violation.
+ * @returns One description per violation, and a count of those left out.
  */
 function describeIssues(error: Readonly<ZodError>): string[] {
-  return error.issues.map(
-    /** Joins the property path and the reason. */ ({ path, message }) =>
-      `${path.map(String).join('.') || '(root)'}: ${message}`
-  );
+  const descriptions = error.issues
+    .slice(0, MAX_ISSUES)
+    .map(
+      /** Joins the property path and the reason. */ ({ path, message }) =>
+        `${path.map(String).join('.') || '(root)'}: ${message}`
+    );
+  const omitted = error.issues.length - descriptions.length;
+  return omitted > 0 ? [...descriptions, `${String(omitted)} more issues`] : descriptions;
 }
 
 /**
  * Lists the underlying causes of a failure for server-side logs. Never send these to a client.
  * @param error - Failure whose `cause` chain is followed.
- * @returns Descriptions from the nearest cause to the deepest, limited in depth.
+ * @returns Descriptions from the nearest cause to the deepest, limited in depth, number, and length.
  */
 export function describeCauses(error: unknown): string[] {
+  return collectCauses(error).map(shorten);
+}
+
+/**
+ * Follows a `cause` chain.
+ * @param error - Failure whose causes are described.
+ * @returns Full descriptions, limited in depth.
+ */
+function collectCauses(error: unknown): string[] {
   const causes: string[] = [];
   let cause = error instanceof Error ? error.cause : undefined;
   while (cause !== undefined && causes.length < MAX_CAUSE_DEPTH) {

@@ -267,6 +267,6 @@ Direct calls to `app.invokeResource` and `app.invokePrompt` throw the original e
 
 ## Logging
 
-Pass a `logger` to `createMcpServer` to record lifecycle events and failures; the default discards everything. Failed invocations are logged with their original message, including the ones hidden from clients. A `causes` field lists the messages of underlying errors, such as the connection failure behind an `McpUpstreamError`, or the properties that did not match `outputSchema`. Clients never receive it.
+Pass a `logger` to `createMcpServer` to record lifecycle events and failures; the default discards everything. Failed invocations are logged with their original message, including the ones hidden from clients. A `causes` field lists the messages of underlying errors, such as the connection failure behind an `McpUpstreamError`, or the properties that did not match `outputSchema`. Entries are cut at 1,000 characters, and only the first 20 schema problems are listed. Clients never receive it.
 
 With stdio, stdout carries protocol messages only. `createStderrLogger` writes structured JSON to stderr and replaces the values of fields whose names contain `authorization`, `cookie`, `credential`, `password`, `passwd`, `passphrase`, `secret`, `token`, or an access, API, or private key. URLs are written without credentials or query strings. Other names are not recognized, and message text, including `error` and `causes`, is never redacted.
