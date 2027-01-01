@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.1] - 2027-01-01
+
 ### Fixed
 
 - Limited each entry in the logged `causes` field to 1,000 characters, and schema problems to the first 20, so that an error that holds a whole response body cannot flood the log.
@@ -133,7 +135,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Added middleware, lifecycle management, execution policies, deterministic manifests, stdio transport support, and an in-memory test client.
 - Added ESM, CommonJS, and bundled declaration outputs with npm package and downstream-consumer verification.
 
-[Unreleased]: https://github.com/Coderrob/mcp-kernel/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/Coderrob/mcp-kernel/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/Coderrob/mcp-kernel/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/Coderrob/mcp-kernel/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Coderrob/mcp-kernel/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/Coderrob/mcp-kernel/compare/v0.1.0...v0.1.1
